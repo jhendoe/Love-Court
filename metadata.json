@@ -1,0 +1,6 @@
+{
+  "name": "Love Court",
+  "description": "Tennis court booking, Cebu Google Maps court finder, player matchmaking (Love Explore), rankings, kudos, and coach directory for Cebu, Philippines.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
