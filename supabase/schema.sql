@@ -1,11 +1,42 @@
 -- Love Court — Live Supabase PostgreSQL Schema & Seed Data
--- Designed for Cebu City & Cebu Province Tennis Court Booking & Matchmaking
+-- Covers Cebu Players, Coaches, Registered Courts (Google Maps verified),
+-- Pending/Confirmed/Rejected Bookings, Blocked Calendar Slots,
+-- Love Explore Swipes/Matches, Play Requests, Kudos, Shared Games, and Messaging.
 
 create extension if not exists "pgcrypto";
 
--- 1. Cebu Players Directory & Rankings
+-- 1. User Accounts (Player, Coach, Court Owner)
+create table if not exists public.lc_accounts (
+  id text primary key,
+  email text unique not null,
+  password_hash text not null,
+  role text not null check (role in ('player', 'coach', 'court_owner')),
+  full_name text not null,
+  age int not null default 25 check (age >= 18 and age <= 99),
+  municipality text not null default 'Cebu City',
+  region text not null default 'cebu_city' check (region in ('cebu_city', 'metro_north', 'mactan', 'south_cebu', 'north_cebu')),
+  ntrp numeric(2,1) not null default 3.5,
+  play_style text not null default 'All-Court',
+  preferred_hand text not null default 'Right-handed' check (preferred_hand in ('Right-handed', 'Left-handed')),
+  home_court text not null default 'Cebu City Hardcourts',
+  bio text not null default '',
+  court_date_prompt text not null default '',
+  phone text not null default '',
+  certification text not null default '',
+  hourly_rate_php int not null default 750,
+  specialties text[] not null default array['Stroke Mechanics', 'Footwork'],
+  availability text not null default 'Mon–Sat · 06:00–19:00',
+  notifications_enabled boolean not null default true,
+  show_in_love_explore boolean not null default true,
+  avatar_url text,
+  initials text not null default 'LC',
+  created_at timestamptz not null default now()
+);
+
+-- 2. Cebu Players Directory & Rankings
 create table if not exists public.lc_players (
   id text primary key,
+  account_id text,
   name text not null,
   age int not null check (age >= 18 and age <= 99),
   municipality text not null,
@@ -29,9 +60,12 @@ create table if not exists public.lc_players (
   created_at timestamptz not null default now()
 );
 
--- 2. Registered Cebu Tennis Coaches
+alter table public.lc_players add column if not exists account_id text;
+
+-- 3. Registered Cebu Tennis Coaches
 create table if not exists public.lc_coaches (
   id text primary key,
+  account_id text,
   name text not null,
   municipality text not null,
   region text not null check (region in ('cebu_city', 'metro_north', 'mactan', 'south_cebu', 'north_cebu')),
@@ -46,19 +80,56 @@ create table if not exists public.lc_coaches (
   students_coached int not null default 0,
   bio text not null,
   availability text not null,
+  home_lat double precision,
+  home_lng double precision,
+  google_place_id text,
+  is_verified boolean not null default true,
   avatar_url text,
   initials text not null,
   created_at timestamptz not null default now()
 );
 
--- 3. Court Bookings (keyed with Google Maps Place ID)
+alter table public.lc_coaches add column if not exists account_id text;
+alter table public.lc_coaches add column if not exists home_lat double precision;
+alter table public.lc_coaches add column if not exists home_lng double precision;
+alter table public.lc_coaches add column if not exists google_place_id text;
+alter table public.lc_coaches add column if not exists is_verified boolean not null default true;
+
+-- 4. Registered & Google-Maps-Verified Cebu Courts
+create table if not exists public.lc_registered_courts (
+  id text primary key,
+  owner_account_id text not null references public.lc_accounts(id) on delete cascade,
+  owner_name text not null,
+  name text not null,
+  address text not null,
+  municipality text not null,
+  region text not null check (region in ('cebu_city', 'metro_north', 'mactan', 'south_cebu', 'north_cebu')),
+  lat double precision not null,
+  lng double precision not null,
+  google_place_id text,
+  verification_ref text not null,
+  is_verified boolean not null default true,
+  surface_type text not null default 'Hard Court' check (surface_type in ('Hard Court', 'Shell / Clay', 'Indoor Hard')),
+  court_count int not null default 2,
+  hourly_rate_php int not null default 450,
+  phone text not null,
+  email text not null,
+  website text,
+  opening_hours text not null default '06:00 - 21:00 Daily',
+  created_at timestamptz not null default now()
+);
+
+-- 5. Court Bookings (with Pending / Confirmed / Rejected / Cancelled workflow)
 create table if not exists public.lc_bookings (
   id text primary key,
   user_key text not null default 'cebu-member',
+  user_account_id text,
+  user_name text not null default 'Cebu Player',
   court_id text not null,
   court_name text not null,
   court_address text not null,
   municipality text not null,
+  court_owner_id text,
   booking_date text not null,
   time_slot text not null,
   court_number int not null default 1,
@@ -66,11 +137,34 @@ create table if not exists public.lc_bookings (
   invited_player_id text,
   invited_player_name text,
   total_php int not null,
-  status text not null default 'confirmed' check (status in ('confirmed', 'cancelled')),
+  status text not null default 'pending',
+  admin_note text,
   created_at timestamptz not null default now()
 );
 
--- 4. Love Explore Swipes & Matches
+alter table public.lc_bookings drop constraint if exists lc_bookings_status_check;
+alter table public.lc_bookings add constraint lc_bookings_status_check
+  check (status in ('pending', 'confirmed', 'rejected', 'cancelled'));
+
+alter table public.lc_bookings add column if not exists user_account_id text;
+alter table public.lc_bookings add column if not exists user_name text not null default 'Cebu Player';
+alter table public.lc_bookings add column if not exists court_owner_id text;
+alter table public.lc_bookings add column if not exists admin_note text;
+
+-- 6. Blocked Calendar Slots (Court Admin & Coach Admin date/slot blocks)
+create table if not exists public.lc_blocked_slots (
+  id text primary key,
+  target_type text not null check (target_type in ('court', 'coach')),
+  target_id text not null,
+  blocked_date text not null,
+  time_slot text not null,
+  reason text not null default 'Blocked by Admin',
+  created_by text not null,
+  created_at timestamptz not null default now(),
+  unique (target_type, target_id, blocked_date, time_slot)
+);
+
+-- 7. Love Explore Swipes & Matches
 create table if not exists public.lc_swipes (
   id uuid primary key default gen_random_uuid(),
   user_key text not null default 'cebu-member',
@@ -81,7 +175,7 @@ create table if not exists public.lc_swipes (
   unique (user_key, player_id)
 );
 
--- 5. Friendships
+-- 8. Friendships
 create table if not exists public.lc_friendships (
   id uuid primary key default gen_random_uuid(),
   user_key text not null default 'cebu-member',
@@ -90,7 +184,7 @@ create table if not exists public.lc_friendships (
   unique (user_key, player_id)
 );
 
--- 6. Play Requests
+-- 9. Play Requests
 create table if not exists public.lc_play_requests (
   id text primary key,
   user_key text not null default 'cebu-member',
@@ -107,22 +201,35 @@ create table if not exists public.lc_play_requests (
   created_at timestamptz not null default now()
 );
 
--- 7. Coaching Sessions
+-- 10. Coaching Sessions (with Pending / Confirmed / Rejected / Cancelled workflow)
 create table if not exists public.lc_coaching_sessions (
   id text primary key,
   user_key text not null default 'cebu-member',
+  student_account_id text,
+  student_name text not null default 'Cebu Player',
   coach_id text not null references public.lc_coaches(id) on delete cascade,
+  coach_account_id text,
   coach_name text not null,
   court_name text not null,
   session_date text not null,
   time_slot text not null,
   focus_area text not null,
   rate_php int not null,
-  status text not null default 'confirmed' check (status in ('confirmed', 'cancelled')),
+  status text not null default 'pending',
+  admin_note text,
   created_at timestamptz not null default now()
 );
 
--- 8. Kudos Logs
+alter table public.lc_coaching_sessions drop constraint if exists lc_coaching_sessions_status_check;
+alter table public.lc_coaching_sessions add constraint lc_coaching_sessions_status_check
+  check (status in ('pending', 'confirmed', 'rejected', 'cancelled'));
+
+alter table public.lc_coaching_sessions add column if not exists student_account_id text;
+alter table public.lc_coaching_sessions add column if not exists student_name text not null default 'Cebu Player';
+alter table public.lc_coaching_sessions add column if not exists coach_account_id text;
+alter table public.lc_coaching_sessions add column if not exists admin_note text;
+
+-- 11. Kudos Logs
 create table if not exists public.lc_kudos_logs (
   id text primary key,
   user_key text not null default 'cebu-member',
@@ -131,7 +238,7 @@ create table if not exists public.lc_kudos_logs (
   created_at timestamptz not null default now()
 );
 
--- 9. Shared Games Feed
+-- 12. Shared Games Feed
 create table if not exists public.lc_shared_games (
   id text primary key,
   author_id text not null,
@@ -149,17 +256,38 @@ create table if not exists public.lc_shared_games (
   created_at timestamptz not null default now()
 );
 
--- Enable Row Level Security & App Access Policies
+-- 13. Direct Messages (Love Explore Matches, Court Inquiries, Coach Inquiries, Booking Notifications)
+create table if not exists public.lc_messages (
+  id text primary key,
+  thread_key text not null,
+  thread_type text not null check (thread_type in ('match', 'court', 'coach', 'system')),
+  thread_title text not null,
+  sender_id text not null,
+  sender_name text not null,
+  recipient_id text not null,
+  recipient_name text not null,
+  body text not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_lc_messages_thread_key on public.lc_messages(thread_key, created_at);
+
+-- Enable Row Level Security
+alter table public.lc_accounts enable row level security;
 alter table public.lc_players enable row level security;
 alter table public.lc_coaches enable row level security;
+alter table public.lc_registered_courts enable row level security;
 alter table public.lc_bookings enable row level security;
+alter table public.lc_blocked_slots enable row level security;
 alter table public.lc_swipes enable row level security;
 alter table public.lc_friendships enable row level security;
 alter table public.lc_play_requests enable row level security;
 alter table public.lc_coaching_sessions enable row level security;
 alter table public.lc_kudos_logs enable row level security;
 alter table public.lc_shared_games enable row level security;
+alter table public.lc_messages enable row level security;
 
+-- Policies (lc_accounts stays server-only via Express; public tables allow app queries)
 drop policy if exists "lc_players_read" on public.lc_players;
 create policy "lc_players_read" on public.lc_players for select to anon, authenticated using (true);
 drop policy if exists "lc_players_update" on public.lc_players;
@@ -168,8 +296,14 @@ create policy "lc_players_update" on public.lc_players for update to anon, authe
 drop policy if exists "lc_coaches_read" on public.lc_coaches;
 create policy "lc_coaches_read" on public.lc_coaches for select to anon, authenticated using (true);
 
-drop policy if exists "lc_bookings_all" on public.lc_bookings;
-create policy "lc_bookings_all" on public.lc_bookings for all to anon, authenticated using (true) with check (true);
+drop policy if exists "lc_registered_courts_read" on public.lc_registered_courts;
+create policy "lc_registered_courts_read" on public.lc_registered_courts for select to anon, authenticated using (true);
+
+drop policy if exists "lc_bookings_read" on public.lc_bookings;
+create policy "lc_bookings_read" on public.lc_bookings for select to anon, authenticated using (true);
+
+drop policy if exists "lc_blocked_slots_read" on public.lc_blocked_slots;
+create policy "lc_blocked_slots_read" on public.lc_blocked_slots for select to anon, authenticated using (true);
 
 drop policy if exists "lc_swipes_all" on public.lc_swipes;
 create policy "lc_swipes_all" on public.lc_swipes for all to anon, authenticated using (true) with check (true);
@@ -180,8 +314,8 @@ create policy "lc_friendships_all" on public.lc_friendships for all to anon, aut
 drop policy if exists "lc_play_requests_all" on public.lc_play_requests;
 create policy "lc_play_requests_all" on public.lc_play_requests for all to anon, authenticated using (true) with check (true);
 
-drop policy if exists "lc_coaching_sessions_all" on public.lc_coaching_sessions;
-create policy "lc_coaching_sessions_all" on public.lc_coaching_sessions for all to anon, authenticated using (true) with check (true);
+drop policy if exists "lc_coaching_sessions_read" on public.lc_coaching_sessions;
+create policy "lc_coaching_sessions_read" on public.lc_coaching_sessions for select to anon, authenticated using (true);
 
 drop policy if exists "lc_kudos_logs_all" on public.lc_kudos_logs;
 create policy "lc_kudos_logs_all" on public.lc_kudos_logs for all to anon, authenticated using (true) with check (true);
@@ -295,23 +429,4 @@ insert into public.lc_shared_games (
    'Completed Match', '7-5, 6-3',
    'Sunday morning shell-court grind down south. Great footwork practice before the Carcar open.',
    11, false, false, 'Yesterday')
-on conflict (id) do nothing;
-
--- Seed Initial Friendship & Incoming Play Request
-insert into public.lc_friendships (user_key, player_id)
-values ('cebu-member', 'pl-3')
-on conflict (user_key, player_id) do nothing;
-
-insert into public.lc_swipes (user_key, player_id, direction, is_match)
-values ('cebu-member', 'pl-3', 'right', true)
-on conflict (user_key, player_id) do nothing;
-
-insert into public.lc_play_requests (
-  id, user_key, player_id, player_name, player_municipality, direction,
-  court_name, proposed_date, time_slot, message, status, created_label
-) values
-  ('pr-1', 'cebu-member', 'pl-1', 'Camille Villareal', 'Cebu City (Lahug)', 'received',
-   'Cebu City Tennis Venue', to_char(current_date + 2, 'YYYY-MM-DD'), '17:00 - 18:00',
-   'Saw your 4.0 profile on Love Court! Want to warm up and play a friendly singles set this week?',
-   'pending', 'Today')
 on conflict (id) do nothing;

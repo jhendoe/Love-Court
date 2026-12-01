@@ -3,6 +3,7 @@ import {
   Check,
   Heart,
   MapPin,
+  MessageSquare,
   RotateCcw,
   Send,
   Trophy,
@@ -11,10 +12,11 @@ import {
 import {motion, PanInfo, useMotionValue, useTransform} from 'motion/react';
 import {useMemo, useState} from 'react';
 import {CEBU_REGION_LABELS} from '../data/cebuCommunityData';
-import {CebuRegion, PlayerProfile} from '../types/lovecourt';
+import {AuthAccount, CebuRegion, PlayerProfile} from '../types/lovecourt';
 import {AvatarMedia} from './AvatarMedia';
 
 interface LoveExploreViewProps {
+  currentUser: AuthAccount | null;
   players: PlayerProfile[];
   swipedLeftIds: string[];
   swipedRightIds: string[];
@@ -33,6 +35,7 @@ interface LoveExploreViewProps {
     timeSlot: string;
     message: string;
   }) => void;
+  onMessageMatch: (player: PlayerProfile) => void;
   onBookCourtWithMatch: () => void;
 }
 
@@ -139,6 +142,7 @@ function SwipeDeckCard({player, onDecision}: SwipeCardProps) {
 }
 
 export function LoveExploreView({
+  currentUser,
   players,
   swipedLeftIds,
   swipedRightIds,
@@ -146,6 +150,7 @@ export function LoveExploreView({
   onSwipe,
   onResetDeck,
   onSendPlayRequest,
+  onMessageMatch,
   onBookCourtWithMatch,
 }: LoveExploreViewProps) {
   const [regionFilter, setRegionFilter] = useState<CebuRegion>('all');
@@ -155,11 +160,12 @@ export function LoveExploreView({
   const deckPlayers = useMemo(() => {
     const seen = new Set([...swipedLeftIds, ...swipedRightIds]);
     return players.filter((p) => {
+      if (currentUser && p.accountId === currentUser.id) return false;
       if (seen.has(p.id)) return false;
       if (regionFilter !== 'all' && p.region !== regionFilter) return false;
       return true;
     });
-  }, [players, swipedLeftIds, swipedRightIds, regionFilter]);
+  }, [players, swipedLeftIds, swipedRightIds, regionFilter, currentUser]);
 
   const matchedPlayers = useMemo(
     () => players.filter((p) => matchedIds.includes(p.id)),
@@ -195,7 +201,7 @@ export function LoveExploreView({
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 mb-8">
         <div>
           <p className="text-xs font-medium text-[#1D5B8C] mb-1">
-            Love Explore · Swipe Right to Rally &amp; Connect
+            Love Explore · {currentUser?.role === 'coach' ? 'Coach & Player Matchmaking' : 'Swipe Right to Rally & Connect'}
           </p>
           <h1 className="font-display text-3xl sm:text-4xl font-bold text-[#14261C] tracking-tight">
             Meet Cebu tennis players near your court
@@ -277,7 +283,7 @@ export function LoveExploreView({
           )}
         </div>
 
-        {/* Matches & Connections Sidebar */}
+        {/* Matches & Messaging Sidebar */}
         <aside className="lg:col-span-5 bg-[#FFFFFF] border border-[#E2DDD0] rounded-2xl p-6 space-y-5">
           <div className="flex items-center justify-between border-b border-[#E2DDD0] pb-4">
             <div>
@@ -285,7 +291,7 @@ export function LoveExploreView({
                 Your Love Court Matches
               </h2>
               <p className="text-xs text-[#4A5D52] mt-0.5">
-                Mutual right swipes ready for a Cebu court date
+                Message mutual matches directly or invite them to play
               </p>
             </div>
             <span className="font-mono text-sm font-semibold text-[#1D5B8C] tabular-nums">
@@ -295,14 +301,14 @@ export function LoveExploreView({
 
           {matchedPlayers.length === 0 ? (
             <p className="text-sm text-[#4A5D52] py-6 text-center">
-              Swipe right on players in Cebu to spark your first match.
+              Swipe right on players in Cebu to spark your first match and unlock messaging.
             </p>
           ) : (
             <div className="space-y-3">
               {matchedPlayers.map((match) => (
                 <div
                   key={match.id}
-                  className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#FAF7F0] border border-[#E2DDD0]"
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-[#FAF7F0] border border-[#E2DDD0]"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <AvatarMedia
@@ -321,13 +327,23 @@ export function LoveExploreView({
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleQuickInviteMatch(match)}
-                    className="px-3 py-1.5 rounded-lg bg-[#1D5B8C] hover:bg-[#16466D] text-[#FAF7F0] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    Invite to Play
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onMessageMatch(match)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1B5E3F] hover:bg-[#144830] text-[#FAF7F0] text-xs font-semibold cursor-pointer"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      Message
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleQuickInviteMatch(match)}
+                      className="px-3 py-1.5 rounded-lg bg-[#1D5B8C] hover:bg-[#16466D] text-[#FAF7F0] text-xs font-semibold cursor-pointer"
+                    >
+                      Invite
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -376,11 +392,24 @@ export function LoveExploreView({
             </div>
             <p className="text-sm text-[#4A5D52] leading-relaxed">
               You and <strong className="text-[#14261C]">{recentMatch.name}</strong> (
-              {recentMatch.municipality}) both liked each other. Set up a rally at{' '}
-              <strong className="text-[#1D5B8C]">{recentMatch.homeCourt}</strong>!
+              {recentMatch.municipality}) both liked each other. Message them directly or send a
+              rally invite at <strong className="text-[#1D5B8C]">{recentMatch.homeCourt}</strong>!
             </p>
 
             <div className="flex flex-col gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = recentMatch;
+                  setRecentMatch(null);
+                  onMessageMatch(target);
+                }}
+                className="inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#1D5B8C] hover:bg-[#16466D] text-[#FAF7F0] text-sm font-semibold cursor-pointer"
+              >
+                <MessageSquare className="w-4 h-4" />
+                Message {recentMatch.name.split(' ')[0]}
+              </button>
+
               {inviteSentForMatch ? (
                 <div className="inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#1B5E3F]/10 text-[#1B5E3F] text-sm font-semibold">
                   <Check className="w-4 h-4" />

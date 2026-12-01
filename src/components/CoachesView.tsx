@@ -1,24 +1,49 @@
 import {
   Award,
   Calendar,
-  CheckCircle2,
+  Clock,
   Mail,
   MapPin,
+  MessageSquare,
   Phone,
   Star,
   X,
 } from 'lucide-react';
 import {FormEvent, useMemo, useState} from 'react';
 import {CEBU_REGION_LABELS, TIME_SLOTS} from '../data/cebuCommunityData';
-import {CebuRegion, CoachingSession, CoachProfile} from '../types/lovecourt';
+import {AuthAccount, CebuRegion, CoachingSession, CoachProfile} from '../types/lovecourt';
 import {AvatarMedia} from './AvatarMedia';
 
 interface CoachesViewProps {
+  currentUser: AuthAccount | null;
   coaches: CoachProfile[];
-  onBookCoaching: (input: Omit<CoachingSession, 'id' | 'status' | 'createdAt'>) => CoachingSession;
+  isCoachSlotUnavailable: (
+    coachId: string,
+    date: string,
+    timeSlot: string
+  ) => {unavailable: boolean; reason: string};
+  onBookCoaching: (input: {
+    coachId: string;
+    coachAccountId?: string;
+    coachName: string;
+    courtName: string;
+    date: string;
+    timeSlot: string;
+    focusArea: string;
+    ratePhp: number;
+  }) => Promise<{ok: boolean; session?: CoachingSession; error?: string}>;
+  onMessageCoach: (coach: CoachProfile) => void;
+  onRequireLogin: () => void;
 }
 
-export function CoachesView({coaches, onBookCoaching}: CoachesViewProps) {
+export function CoachesView({
+  currentUser,
+  coaches,
+  isCoachSlotUnavailable,
+  onBookCoaching,
+  onMessageCoach,
+  onRequireLogin,
+}: CoachesViewProps) {
   const [regionFilter, setRegionFilter] = useState<CebuRegion>('all');
   const [selectedCoach, setSelectedCoach] = useState<CoachProfile | null>(null);
   const [courtName, setCourtName] = useState('');
@@ -28,6 +53,8 @@ export function CoachesView({coaches, onBookCoaching}: CoachesViewProps) {
   const [timeSlot, setTimeSlot] = useState(TIME_SLOTS[1]);
   const [focusArea, setFocusArea] = useState('');
   const [bookedSession, setBookedSession] = useState<CoachingSession | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const filteredCoaches = useMemo(() => {
     if (regionFilter === 'all') return coaches;
@@ -39,13 +66,21 @@ export function CoachesView({coaches, onBookCoaching}: CoachesViewProps) {
     setCourtName(coach.trainingCourts[0] ?? coach.municipality);
     setFocusArea(coach.specialties[0] ?? 'Stroke Mechanics');
     setBookedSession(null);
+    setSubmitError(null);
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedCoach) return;
-    const session = onBookCoaching({
+    if (!currentUser) {
+      onRequireLogin();
+      return;
+    }
+    setSubmitError(null);
+    setSubmitting(true);
+    const res = await onBookCoaching({
       coachId: selectedCoach.id,
+      coachAccountId: selectedCoach.accountId,
       coachName: selectedCoach.name,
       courtName,
       date,
@@ -53,7 +88,12 @@ export function CoachesView({coaches, onBookCoaching}: CoachesViewProps) {
       focusArea,
       ratePhp: selectedCoach.hourlyRatePhp,
     });
-    setBookedSession(session);
+    setSubmitting(false);
+    if (!res.ok || !res.session) {
+      setSubmitError(res.error || 'Could not submit coaching request.');
+      return;
+    }
+    setBookedSession(res.session);
   };
 
   return (
@@ -157,20 +197,30 @@ export function CoachesView({coaches, onBookCoaching}: CoachesViewProps) {
 
               <div className="flex items-center justify-between gap-3 pt-3 border-t border-[#E2DDD0]">
                 <span className="text-xs text-[#4A5D52] truncate">{coach.availability}</span>
-                <button
-                  type="button"
-                  onClick={() => handleOpenCoach(coach)}
-                  className="px-4 py-2 rounded-lg bg-[#1B5E3F] hover:bg-[#144830] text-[#FAF7F0] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Coach Profile &amp; Book
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onMessageCoach(coach)}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-[#E2DDD0] bg-[#FAF7F0] hover:bg-[#F3EFE4] text-[#14261C] text-xs font-semibold cursor-pointer"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5 text-[#1D5B8C]" />
+                    Message
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenCoach(coach)}
+                    className="px-4 py-2 rounded-lg bg-[#1B5E3F] hover:bg-[#144830] text-[#FAF7F0] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Profile &amp; Request
+                  </button>
+                </div>
               </div>
             </article>
           ))}
         </div>
       )}
 
-      {/* Coach Profile & Session Booking Modal */}
+      {/* Coach Profile & Session Request Modal */}
       {selectedCoach && (
         <div
           role="dialog"
@@ -240,14 +290,15 @@ export function CoachesView({coaches, onBookCoaching}: CoachesViewProps) {
               </div>
 
               {bookedSession ? (
-                <div className="bg-[#1B5E3F]/10 border border-[#1B5E3F]/30 rounded-xl p-6 text-center space-y-2">
-                  <CheckCircle2 className="w-9 h-9 text-[#1B5E3F] mx-auto" />
+                <div className="bg-[#1D5B8C]/10 border border-[#1D5B8C]/30 rounded-xl p-6 text-center space-y-2">
+                  <Clock className="w-9 h-9 text-[#1D5B8C] mx-auto" />
                   <h4 className="font-display text-lg font-bold text-[#14261C]">
-                    Training Session Scheduled
+                    Pending Request Sent to Coach
                   </h4>
                   <p className="text-xs text-[#4A5D52]">
-                    Booked {bookedSession.focusArea} with {bookedSession.coachName} at{' '}
-                    {bookedSession.courtName} on {bookedSession.date} ({bookedSession.timeSlot}).
+                    Your request for {bookedSession.focusArea} with {bookedSession.coachName} at{' '}
+                    {bookedSession.courtName} on {bookedSession.date} ({bookedSession.timeSlot}) is
+                    pending coach confirmation.
                   </p>
                 </div>
               ) : (
@@ -256,8 +307,15 @@ export function CoachesView({coaches, onBookCoaching}: CoachesViewProps) {
                   className="bg-[#FFFFFF] border border-[#E2DDD0] rounded-xl p-5 space-y-4"
                 >
                   <h4 className="font-display text-lg font-bold text-[#14261C]">
-                    Schedule a Training Session
+                    Request a Training Session
                   </h4>
+
+                  {submitError && (
+                    <div className="bg-red-50 border border-red-200 text-red-900 rounded-lg px-3 py-2 text-xs">
+                      {submitError}
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <label className="block space-y-1">
                       <span className="text-xs font-semibold text-[#14261C]">Training Court</span>
@@ -307,20 +365,40 @@ export function CoachesView({coaches, onBookCoaching}: CoachesViewProps) {
                         onChange={(e) => setTimeSlot(e.target.value)}
                         className="w-full px-3 py-2 text-sm bg-[#FAF7F0] border border-[#E2DDD0] rounded-lg"
                       >
-                        {TIME_SLOTS.map((slot) => (
-                          <option key={slot} value={slot}>
-                            {slot}
-                          </option>
-                        ))}
+                        {TIME_SLOTS.map((slot) => {
+                          const status = isCoachSlotUnavailable(selectedCoach.id, date, slot);
+                          return (
+                            <option key={slot} value={slot} disabled={status.unavailable}>
+                              {slot} {status.unavailable ? `(${status.reason})` : ''}
+                            </option>
+                          );
+                        })}
                       </select>
                     </label>
                   </div>
-                  <button
-                    type="submit"
-                    className="w-full py-2.5 px-4 rounded-lg bg-[#1B5E3F] hover:bg-[#144830] text-[#FAF7F0] text-sm font-semibold transition-colors cursor-pointer"
-                  >
-                    Confirm Coaching Session (₱{selectedCoach.hourlyRatePhp})
-                  </button>
+
+                  {!currentUser ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedCoach(null);
+                        onRequireLogin();
+                      }}
+                      className="w-full py-2.5 px-4 rounded-lg bg-[#1D5B8C] hover:bg-[#16466D] text-[#FAF7F0] text-sm font-semibold cursor-pointer"
+                    >
+                      Log In to Request Coaching Session
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="w-full py-2.5 px-4 rounded-lg bg-[#1B5E3F] hover:bg-[#144830] disabled:opacity-60 text-[#FAF7F0] text-sm font-semibold transition-colors cursor-pointer"
+                    >
+                      {submitting
+                        ? 'Sending Pending Request...'
+                        : `Send Coaching Request (₱${selectedCoach.hourlyRatePhp})`}
+                    </button>
+                  )}
                 </form>
               )}
             </div>

@@ -8,25 +8,28 @@ It combines real-time Cebu court discovery and reservation with **Love Explore**
 
 ## Key Features
 
+- **User Accounts & Roles (Player, Coach, Court Owner)**
+  - Register or sign in as a **Tennis Player**, **Tennis Coach**, or **Court Owner** (`Register My Court`), manage your profile and edit settings, and unlock Love Explore, messaging, rankings, and booking workflows.
+  - Guests browsing without logging in can explore the Cebu Courts map, while hovering over protected pages displays a blur prompt to log in or create an account.
 - **Cebu Court Booking & Interactive Google Maps**
-  - Discovers tennis venues strictly bounded to **Cebu City and Cebu Province** via the Google Maps Places API (New).
-  - Toggle seamlessly between **Split View**, **Map Only**, and **List Only**, filter by Cebu region, click interactive map pins, inspect full court profiles (address, phone number, website, opening hours, photos), and reserve court time slots.
-- **Love Explore (Swipe Matchmaking)**
-  - Drag cards left or right (or use Pass / Like buttons) to browse Cebu players by region, view NTRP skill ratings and court-date prompts, trigger mutual matches, and send play requests directly.
+  - Discovers tennis venues strictly bounded to **Cebu City and Cebu Province** via Google Maps Platform Places API (New) alongside **Verified Partner Courts** pinned by court owners.
+  - Prevents double-booking by graying out booked and admin-blocked time slots. Submitted reservations start as **Pending Request** until accepted or rejected by the court admin.
+- **Court Registration, Admin Dashboard & Google Calendar Sync**
+  - Court owners pin and verify their venue on the Cebu Google Map, accept or reject incoming booking requests (automatically sending a confirmation or rejection message to the player), message players directly, and block dates/slots on the Court Calendar with **Google Calendar OAuth** sync.
+  - **Coaches** receive matching booking-request and calendar-management tools while retaining full access to **Love Explore**.
+- **Love Explore (Swipe Matchmaking) & Direct Messaging**
+  - Drag cards left or right to browse Cebu players by region, trigger mutual matches, and message your matches directly alongside court and coach inquiry threads.
 - **Players, Rankings, Kudos & Shared Games**
-  - Browse Cebu player rankings (`tabular-nums` leaderboard), inspect win/loss stats, award kudos badges (`Great Sportsmanship`, `Killer Serve`, `Friendly Rally`, `Clutch Partner`), add friends, send play requests, and publish or join shared games.
-- **Registered Cebu Coaches**
-  - Explore local coaches across Metro Cebu and Cebu Province with certifications, specialties, rates, contact details, and 1-on-1 training session booking.
-- **My Hub**
-  - Manage confirmed court reservations, incoming/outgoing play requests, coaching sessions, and connected friends/matches in one view.
+  - Browse Cebu player rankings, inspect win/loss stats, award kudos badges, add friends, send play requests, and publish or join shared games.
 
 ---
 
 ## Tech Stack
 
 - **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4, Motion, Lucide Icons
-- **Maps & Places:** Google Maps Platform (`@vis.gl/react-google-maps`, Maps JavaScript API, Places API New)
-- **Database & Persistence:** Supabase PostgreSQL with Row Level Security (`@supabase/supabase-js`) + `localStorage` offline resilience
+- **Backend API:** Node.js + Express (`server.ts`) with scrypt password hashing, HMAC Bearer tokens, and PostgreSQL (`pg`)
+- **Maps & Calendar:** Google Maps Platform (`@vis.gl/react-google-maps`, Places API New) & Google Calendar API (`firebase/auth` OAuth)
+- **Database & Persistence:** Supabase PostgreSQL with Row Level Security
 
 ---
 
@@ -36,24 +39,31 @@ It combines real-time Cebu court discovery and reservation with **Love Explore**
 ├── docs/
 │   └── ARCHITECTURE.md          # System architecture & module overview
 ├── scripts/
-│   └── bootstrap-supabase.mjs   # One-time script to apply schema.sql to Supabase PostgreSQL
+│   └── bootstrap-supabase.mjs   # Applies supabase/schema.sql to Supabase PostgreSQL
 ├── supabase/
 │   └── schema.sql               # PostgreSQL tables, RLS policies, and seed Cebu data
+├── server.ts                    # Express API & Vite dev/production server on port 3000
 ├── src/
 │   ├── assets/images/           # Generated court & portrait photography
 │   ├── components/
+│   │   ├── AuthView.tsx
 │   │   ├── AvatarMedia.tsx
 │   │   ├── CebuCourtsExplorer.tsx
 │   │   ├── CoachesView.tsx
+│   │   ├── CourtCalendarView.tsx
 │   │   ├── LoveExploreView.tsx
+│   │   ├── MessagesView.tsx
 │   │   ├── MyHubView.tsx
 │   │   ├── Navbar.tsx
-│   │   └── PlayersAndGamesView.tsx
+│   │   ├── PlayersAndGamesView.tsx
+│   │   ├── ProfileSettingsView.tsx
+│   │   └── RegisterCourtView.tsx
 │   ├── data/
 │   │   └── cebuCommunityData.ts
 │   ├── hooks/
 │   │   └── useLoveCourtStore.ts
 │   ├── lib/
+│   │   ├── googleCalendar.ts
 │   │   └── supabaseClient.ts
 │   ├── types/
 │   │   └── lovecourt.ts

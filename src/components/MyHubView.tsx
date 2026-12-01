@@ -1,76 +1,417 @@
-import {Calendar, Check, Clock, MapPin, Users, X} from 'lucide-react';
 import {
+  Building2,
+  Calendar,
+  Check,
+  Clock,
+  MapPin,
+  MessageSquare,
+  ShieldCheck,
+  Users,
+  X,
+} from 'lucide-react';
+import {useState} from 'react';
+import {
+  AuthAccount,
   CoachingSession,
   CourtBooking,
   PlayRequest,
   PlayerProfile,
+  RegisteredCourt,
 } from '../types/lovecourt';
 import {AvatarMedia} from './AvatarMedia';
 
 interface MyHubViewProps {
+  currentUser: AuthAccount | null;
   bookings: CourtBooking[];
+  registeredCourts: RegisteredCourt[];
   playRequests: PlayRequest[];
   coachingSessions: CoachingSession[];
   players: PlayerProfile[];
   friendIds: string[];
   matchedIds: string[];
-  onCancelBooking: (bookingId: string) => void;
+  onDecideBooking: (
+    bookingId: string,
+    decision: 'confirmed' | 'rejected' | 'cancelled',
+    note?: string
+  ) => Promise<{ok: boolean; error?: string}>;
+  onDecideCoachingSession: (
+    sessionId: string,
+    decision: 'confirmed' | 'rejected' | 'cancelled',
+    note?: string
+  ) => Promise<{ok: boolean; error?: string}>;
   onRespondPlayRequest: (requestId: string, status: 'accepted' | 'declined') => void;
   onGoToCourts: () => void;
+  onGoToCalendar: () => void;
+  onGoToMessages: () => void;
+  onGoToRegisterCourt: () => void;
 }
 
 export function MyHubView({
+  currentUser,
   bookings,
+  registeredCourts,
   playRequests,
   coachingSessions,
   players,
   friendIds,
   matchedIds,
-  onCancelBooking,
+  onDecideBooking,
+  onDecideCoachingSession,
   onRespondPlayRequest,
   onGoToCourts,
+  onGoToCalendar,
+  onGoToMessages,
+  onGoToRegisterCourt,
 }: MyHubViewProps) {
+  const [adminNotes, setAdminNotes] = useState<Record<string, string>>({});
+  const [decisionFeedback, setDecisionFeedback] = useState<string | null>(null);
+
   const connectedPlayers = players.filter(
     (p) => friendIds.includes(p.id) || matchedIds.includes(p.id)
   );
+
+  const myOwnedCourts = currentUser
+    ? registeredCourts.filter((c) => c.ownerAccountId === currentUser.id)
+    : [];
+
+  // Incoming court requests for court owners
+  const incomingCourtRequests = currentUser
+    ? bookings.filter(
+        (b) =>
+          b.courtOwnerId === currentUser.id ||
+          myOwnedCourts.some((c) => c.id === b.courtId)
+      )
+    : [];
+
+  // Personal bookings made by the user
+  const myBookings = currentUser
+    ? bookings.filter((b) => b.userAccountId === currentUser.id || !b.courtOwnerId || b.courtOwnerId !== currentUser.id)
+    : bookings;
+
+  // Incoming coaching requests for coaches
+  const incomingCoachingRequests = currentUser
+    ? coachingSessions.filter(
+        (cs) =>
+          cs.coachAccountId === currentUser.id ||
+          (currentUser.role === 'coach' && cs.coachName === currentUser.fullName)
+      )
+    : [];
+
+  const handleBookingDecision = async (
+    bookingId: string,
+    decision: 'confirmed' | 'rejected' | 'cancelled'
+  ) => {
+    setDecisionFeedback(null);
+    const res = await onDecideBooking(bookingId, decision, adminNotes[bookingId]);
+    if (!res.ok) {
+      setDecisionFeedback(res.error || 'Could not update booking request.');
+      return;
+    }
+    setDecisionFeedback(
+      decision === 'confirmed'
+        ? 'Booking confirmed and confirmation message sent to player.'
+        : decision === 'rejected'
+          ? 'Booking rejected and notification message sent to player.'
+          : 'Booking cancelled.'
+    );
+  };
+
+  const handleCoachingDecision = async (
+    sessionId: string,
+    decision: 'confirmed' | 'rejected' | 'cancelled'
+  ) => {
+    setDecisionFeedback(null);
+    const res = await onDecideCoachingSession(sessionId, decision, adminNotes[sessionId]);
+    if (!res.ok) {
+      setDecisionFeedback(res.error || 'Could not update coaching request.');
+      return;
+    }
+    setDecisionFeedback(
+      decision === 'confirmed'
+        ? 'Coaching session confirmed and student messaged.'
+        : 'Coaching request updated.'
+    );
+  };
+
+  const statusBadgeText = (status: CourtBooking['status']) => {
+    if (status === 'pending') return 'Pending Request';
+    if (status === 'confirmed') return 'Confirmed';
+    if (status === 'rejected') return 'Rejected';
+    return 'Cancelled';
+  };
+
+  const statusTextColor = (status: CourtBooking['status']) => {
+    if (status === 'confirmed') return 'text-[#1B5E3F] font-semibold';
+    if (status === 'pending') return 'text-[#1D5B8C] font-semibold';
+    if (status === 'rejected') return 'text-red-700 font-semibold';
+    return 'text-[#4A5D52]';
+  };
 
   return (
     <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-8">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-[#1B5E3F] mb-1">
-            Personal Schedule · Cebu Tennis Activity
+            {currentUser?.role === 'court_owner'
+              ? 'Court Owner Admin · Schedule & Booking Requests'
+              : currentUser?.role === 'coach'
+                ? 'Coach Admin & Personal Schedule'
+                : 'Personal Schedule · Cebu Tennis Activity'}
           </p>
           <h1 className="font-display text-3xl sm:text-4xl font-bold text-[#14261C] tracking-tight">
-            My Love Court Hub
+            {currentUser?.role === 'court_owner'
+              ? 'Court Admin Hub'
+              : currentUser?.role === 'coach'
+                ? 'Coach & Player Hub'
+                : 'My Love Court Hub'}
           </h1>
         </div>
-        <button
-          type="button"
-          onClick={onGoToCourts}
-          className="px-4 py-2 rounded-lg bg-[#1B5E3F] hover:bg-[#144830] text-[#FAF7F0] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
-        >
-          Book Another Court
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onGoToCalendar}
+            className="px-4 py-2 rounded-lg border border-[#E2DDD0] bg-[#FFFFFF] hover:bg-[#F3EFE4] text-[#14261C] text-xs font-semibold cursor-pointer"
+          >
+            Calendar &amp; GCal Sync
+          </button>
+          <button
+            type="button"
+            onClick={onGoToMessages}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[#E2DDD0] bg-[#FFFFFF] hover:bg-[#F3EFE4] text-[#14261C] text-xs font-semibold cursor-pointer"
+          >
+            <MessageSquare className="w-3.5 h-3.5 text-[#1D5B8C]" />
+            Messages
+          </button>
+          <button
+            type="button"
+            onClick={onGoToCourts}
+            className="px-4 py-2 rounded-lg bg-[#1B5E3F] hover:bg-[#144830] text-[#FAF7F0] text-xs font-semibold cursor-pointer"
+          >
+            Browse Cebu Courts
+          </button>
+        </div>
       </div>
 
+      {decisionFeedback && (
+        <div className="bg-[#1B5E3F]/10 border border-[#1B5E3F]/30 rounded-xl px-4 py-3 text-xs font-semibold text-[#14261C]">
+          {decisionFeedback}
+        </div>
+      )}
+
+      {/* COURT OWNER ADMIN PANEL */}
+      {currentUser?.role === 'court_owner' && (
+        <div className="bg-[#FFFFFF] border border-[#E2DDD0] rounded-2xl p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#E2DDD0] pb-4">
+            <div>
+              <h2 className="font-display text-xl font-bold text-[#14261C] flex items-center gap-2">
+                <Building2 className="w-5 h-5 text-[#1B5E3F]" />
+                Court Admin · Incoming Booking Requests ({incomingCourtRequests.length})
+              </h2>
+              <p className="text-xs text-[#4A5D52] mt-0.5">
+                Accepting or rejecting sends an automatic confirmation or rejection message to the
+                player.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onGoToRegisterCourt}
+              className="px-4 py-2 rounded-lg bg-[#1D5B8C] text-[#FAF7F0] text-xs font-semibold cursor-pointer self-start sm:self-auto"
+            >
+              + Verify Another Court
+            </button>
+          </div>
+
+          {myOwnedCourts.length === 0 ? (
+            <div className="p-6 rounded-xl bg-[#FAF7F0] border border-[#E2DDD0] text-center space-y-3">
+              <p className="text-sm font-semibold text-[#14261C]">
+                You haven&apos;t pinned your Cebu tennis court on Google Maps yet.
+              </p>
+              <button
+                type="button"
+                onClick={onGoToRegisterCourt}
+                className="px-5 py-2 rounded-lg bg-[#1B5E3F] text-[#FAF7F0] text-xs font-semibold cursor-pointer"
+              >
+                Pin &amp; Verify Court on Google Maps
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-3 text-xs">
+              {myOwnedCourts.map((rc) => (
+                <div
+                  key={rc.id}
+                  className="px-4 py-2.5 rounded-xl bg-[#FAF7F0] border border-[#E2DDD0]"
+                >
+                  <p className="font-bold text-[#14261C]">{rc.name}</p>
+                  <p className="text-[#4A5D52]">
+                    {rc.municipality} · {rc.courtCount} courts · ₱{rc.hourlyRatePhp}/hr · Ref:{' '}
+                    {rc.verificationRef}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {incomingCourtRequests.length === 0 ? (
+            <p className="text-sm text-[#4A5D52] py-4">
+              No incoming court booking requests yet.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {incomingCourtRequests.map((bk) => (
+                <div
+                  key={bk.id}
+                  className="p-4 rounded-xl bg-[#FAF7F0] border border-[#E2DDD0] space-y-3"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-medium text-[#1D5B8C]">
+                        Player: <strong className="text-[#14261C]">{bk.userName}</strong> ·{' '}
+                        {bk.format} · Court #{bk.courtNumber} ·{' '}
+                        <span className={statusTextColor(bk.status)}>
+                          {statusBadgeText(bk.status)}
+                        </span>
+                      </p>
+                      <h3 className="font-display text-base font-bold text-[#14261C]">
+                        {bk.courtName}
+                      </h3>
+                      <p className="text-xs text-[#4A5D52] font-mono tabular-nums">
+                        {bk.date} · {bk.timeSlot} · ₱{bk.totalPhp}
+                      </p>
+                    </div>
+
+                    {bk.status === 'pending' && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={adminNotes[bk.id] ?? ''}
+                          onChange={(e) =>
+                            setAdminNotes((prev) => ({...prev, [bk.id]: e.target.value}))
+                          }
+                          placeholder="Optional message note..."
+                          className="px-3 py-1.5 text-xs bg-[#FFFFFF] border border-[#E2DDD0] rounded-lg"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleBookingDecision(bk.id, 'confirmed')}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1B5E3F] text-[#FAF7F0] text-xs font-semibold cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          Accept
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleBookingDecision(bk.id, 'rejected')}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-200 bg-[#FFFFFF] text-red-700 text-xs font-semibold cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          Reject
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* COACH ADMIN PANEL */}
+      {currentUser?.role === 'coach' && (
+        <div className="bg-[#FFFFFF] border border-[#E2DDD0] rounded-2xl p-6 space-y-4">
+          <div className="border-b border-[#E2DDD0] pb-3 flex items-center justify-between">
+            <div>
+              <h2 className="font-display text-xl font-bold text-[#14261C] flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-[#1B5E3F]" />
+                Coach Admin · Student Session Requests ({incomingCoachingRequests.length})
+              </h2>
+              <p className="text-xs text-[#4A5D52]">
+                Manage incoming coaching requests and sync confirmed lessons on your Calendar.
+              </p>
+            </div>
+          </div>
+
+          {incomingCoachingRequests.length === 0 ? (
+            <p className="text-sm text-[#4A5D52] py-2">
+              No incoming coaching session requests yet.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {incomingCoachingRequests.map((cs) => (
+                <div
+                  key={cs.id}
+                  className="p-4 rounded-xl bg-[#FAF7F0] border border-[#E2DDD0] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div>
+                    <p className="text-xs font-medium text-[#1D5B8C]">
+                      Student: <strong className="text-[#14261C]">{cs.studentName}</strong> ·{' '}
+                      {cs.focusArea} ·{' '}
+                      <span className={statusTextColor(cs.status)}>
+                        {statusBadgeText(cs.status)}
+                      </span>
+                    </p>
+                    <p className="font-display text-base font-bold text-[#14261C]">
+                      {cs.courtName}
+                    </p>
+                    <p className="text-xs text-[#4A5D52] font-mono tabular-nums">
+                      {cs.date} · {cs.timeSlot} · ₱{cs.ratePhp}
+                    </p>
+                  </div>
+
+                  {cs.status === 'pending' && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={adminNotes[cs.id] ?? ''}
+                        onChange={(e) =>
+                          setAdminNotes((prev) => ({...prev, [cs.id]: e.target.value}))
+                        }
+                        placeholder="Optional reply note..."
+                        className="px-3 py-1.5 text-xs bg-[#FFFFFF] border border-[#E2DDD0] rounded-lg"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleCoachingDecision(cs.id, 'confirmed')}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1B5E3F] text-[#FAF7F0] text-xs font-semibold cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        Accept
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleCoachingDecision(cs.id, 'rejected')}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-200 bg-[#FFFFFF] text-red-700 text-xs font-semibold cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        Reject
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-        {/* Left 7 cols: Bookings & Coaching */}
+        {/* Left 7 cols: My Bookings & Coaching Requests */}
         <div className="lg:col-span-7 space-y-6">
           <div className="bg-[#FFFFFF] border border-[#E2DDD0] rounded-2xl p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-[#E2DDD0] pb-3">
               <h2 className="font-display text-xl font-bold text-[#14261C]">
-                Court Reservations
+                My Court Booking Requests
               </h2>
               <span className="font-mono text-xs font-semibold text-[#1B5E3F] tabular-nums">
-                {bookings.filter((b) => b.status === 'confirmed').length} active
+                {myBookings.filter((b) => b.status === 'pending').length} pending ·{' '}
+                {myBookings.filter((b) => b.status === 'confirmed').length} confirmed
               </span>
             </div>
 
-            {bookings.length === 0 ? (
+            {myBookings.length === 0 ? (
               <div className="py-8 text-center space-y-3">
                 <p className="text-sm text-[#4A5D52]">
-                  You have not reserved a Cebu court yet.
+                  You have not requested a Cebu court booking yet.
                 </p>
                 <button
                   type="button"
@@ -82,7 +423,7 @@ export function MyHubView({
               </div>
             ) : (
               <div className="space-y-3">
-                {bookings.map((b) => (
+                {myBookings.map((b) => (
                   <div
                     key={b.id}
                     className="p-4 rounded-xl bg-[#FAF7F0] border border-[#E2DDD0] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -90,12 +431,8 @@ export function MyHubView({
                     <div className="space-y-1">
                       <p className="text-xs font-medium text-[#1D5B8C]">
                         {b.municipality} · {b.format} · Court #{b.courtNumber} ·{' '}
-                        <span
-                          className={
-                            b.status === 'confirmed' ? 'text-[#1B5E3F] font-semibold' : 'text-[#4A5D52]'
-                          }
-                        >
-                          {b.status === 'confirmed' ? 'Confirmed' : 'Cancelled'}
+                        <span className={statusTextColor(b.status)}>
+                          {statusBadgeText(b.status)}
                         </span>
                       </p>
                       <h3 className="font-display text-base font-bold text-[#14261C]">
@@ -110,20 +447,23 @@ export function MyHubView({
                           <Clock className="w-3.5 h-3.5 text-[#1B5E3F]" />
                           {b.timeSlot}
                         </span>
-                        {b.invitedPlayerName && (
-                          <span>Partner: {b.invitedPlayerName}</span>
-                        )}
+                        {b.invitedPlayerName && <span>Partner: {b.invitedPlayerName}</span>}
                       </p>
+                      {b.adminNote && (
+                        <p className="text-xs text-[#14261C] pt-1">
+                          Court note: {b.adminNote}
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-3 shrink-0">
                       <span className="font-mono text-sm font-bold text-[#14261C] tabular-nums">
                         ₱{b.totalPhp}
                       </span>
-                      {b.status === 'confirmed' && (
+                      {(b.status === 'pending' || b.status === 'confirmed') && (
                         <button
                           type="button"
-                          onClick={() => onCancelBooking(b.id)}
+                          onClick={() => void handleBookingDecision(b.id, 'cancelled')}
                           className="px-3 py-1.5 rounded-lg border border-[#E2DDD0] bg-[#FFFFFF] hover:bg-[#F3EFE4] text-xs font-semibold text-[#4A5D52] cursor-pointer"
                         >
                           Cancel
@@ -142,7 +482,7 @@ export function MyHubView({
             </h2>
             {coachingSessions.length === 0 ? (
               <p className="text-sm text-[#4A5D52] py-4">
-                No coaching sessions booked yet. Explore the Coaches tab to schedule a 1-on-1 clinic.
+                No coaching sessions requested yet. Explore the Coaches tab to schedule a clinic.
               </p>
             ) : (
               <div className="space-y-3">
@@ -153,7 +493,10 @@ export function MyHubView({
                   >
                     <div>
                       <p className="text-xs text-[#1D5B8C] font-medium">
-                        {cs.focusArea} · {cs.date} · {cs.timeSlot}
+                        {cs.focusArea} · {cs.date} · {cs.timeSlot} ·{' '}
+                        <span className={statusTextColor(cs.status)}>
+                          {statusBadgeText(cs.status)}
+                        </span>
                       </p>
                       <p className="font-display text-base font-bold text-[#14261C]">
                         {cs.coachName}
@@ -234,33 +577,39 @@ export function MyHubView({
               <Users className="w-5 h-5 text-[#1B5E3F]" />
               <span>Friends &amp; Matches ({connectedPlayers.length})</span>
             </h2>
-            <div className="space-y-3">
-              {connectedPlayers.map((p) => (
-                <div
-                  key={p.id}
-                  className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#FAF7F0] border border-[#E2DDD0]"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <AvatarMedia
-                      src={p.avatarUrl}
-                      alt={p.name}
-                      initials={p.initials}
-                      tone={p.accentTone}
-                      className="w-10 h-10 rounded-lg shrink-0"
-                    />
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold text-[#14261C] truncate">{p.name}</p>
-                      <p className="text-xs text-[#4A5D52] truncate tabular-nums">
-                        {p.municipality} · NTRP {p.ntrp.toFixed(1)}
-                      </p>
+            {connectedPlayers.length === 0 ? (
+              <p className="text-xs text-[#4A5D52]">
+                Swipe right on Love Explore or add friends in Players to connect.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {connectedPlayers.map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#FAF7F0] border border-[#E2DDD0]"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <AvatarMedia
+                        src={p.avatarUrl}
+                        alt={p.name}
+                        initials={p.initials}
+                        tone={p.accentTone}
+                        className="w-10 h-10 rounded-lg shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-[#14261C] truncate">{p.name}</p>
+                        <p className="text-xs text-[#4A5D52] truncate tabular-nums">
+                          {p.municipality} · NTRP {p.ntrp.toFixed(1)}
+                        </p>
+                      </div>
                     </div>
+                    <span className="text-xs font-medium text-[#1B5E3F] shrink-0">
+                      {matchedIds.includes(p.id) ? 'Match' : 'Friend'}
+                    </span>
                   </div>
-                  <span className="text-xs font-medium text-[#1B5E3F] shrink-0">
-                    {matchedIds.includes(p.id) ? 'Match' : 'Friend'}
-                  </span>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>

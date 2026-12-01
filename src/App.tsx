@@ -4,15 +4,22 @@
  */
 
 import {APIProvider} from '@vis.gl/react-google-maps';
+import {Heart, Lock} from 'lucide-react';
 import {useEffect, useState} from 'react';
+import {AuthView} from './components/AuthView';
 import {CebuCourtsExplorer} from './components/CebuCourtsExplorer';
 import {CoachesView} from './components/CoachesView';
+import {CourtCalendarView} from './components/CourtCalendarView';
 import {LoveExploreView} from './components/LoveExploreView';
+import {ActiveThreadTarget, MessagesView} from './components/MessagesView';
 import {MyHubView} from './components/MyHubView';
 import {Navbar} from './components/Navbar';
 import {PlayersAndGamesView} from './components/PlayersAndGamesView';
+import {ProfileSettingsView} from './components/ProfileSettingsView';
+import {RegisterCourtView} from './components/RegisterCourtView';
 import {useLoveCourtStore} from './hooks/useLoveCourtStore';
-import {AppSection} from './types/lovecourt';
+import {initGoogleCalendarAuth} from './lib/googleCalendar';
+import {AppSection, AuthAccount, CoachProfile, CourtPlace, PlayerProfile} from './types/lovecourt';
 
 const MAPS_API_KEY =
   import.meta.env.VITE_GOOGLE_MAPS_API_KEY ||
@@ -20,6 +27,11 @@ const MAPS_API_KEY =
 
 export default function App() {
   const [activeSection, setActiveSection] = useState<AppSection>('courts');
+  const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
+  const [authBanner, setAuthBanner] = useState<string | null>(null);
+  const [guestHoverSection, setGuestHoverSection] = useState<AppSection | null>(null);
+  const [activeThread, setActiveThread] = useState<ActiveThreadTarget | null>(null);
+  const [calendarCourtId, setCalendarCourtId] = useState<string | null>(null);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
 
   const store = useLoveCourtStore();
@@ -27,8 +39,29 @@ export default function App() {
   useEffect(() => {
     const handleQuota = () => setQuotaExceeded(true);
     window.addEventListener('gmp-quota-exceeded', handleQuota);
-    return () => window.removeEventListener('gmp-quota-exceeded', handleQuota);
+    const unsubGcal = initGoogleCalendarAuth();
+    return () => {
+      window.removeEventListener('gmp-quota-exceeded', handleQuota);
+      unsubGcal();
+    };
   }, []);
+
+  const handleOpenAuth = (tab: 'login' | 'register' = 'login', reason?: string) => {
+    setAuthTab(tab);
+    setAuthBanner(reason ?? null);
+    setGuestHoverSection(null);
+    setActiveSection('auth');
+  };
+
+  const handleAuthSuccess = (account: AuthAccount) => {
+    setAuthBanner(null);
+    setGuestHoverSection(null);
+    if (account.role === 'court_owner') {
+      setActiveSection('register-court');
+    } else {
+      setActiveSection('courts');
+    }
+  };
 
   const handleBookNowClick = () => {
     setActiveSection('courts');
@@ -37,8 +70,73 @@ export default function App() {
     }, 60);
   };
 
+  const handleMessageMatch = (player: PlayerProfile) => {
+    if (!store.currentUser) {
+      handleOpenAuth('login', 'Log in to message your Love Explore matches.');
+      return;
+    }
+    const recipientId = player.accountId || player.id;
+    const threadKey = `match:${[store.currentUser.id, recipientId].sort().join(':')}`;
+    setActiveThread({
+      threadKey,
+      threadType: 'match',
+      threadTitle: `${player.name} (Love Explore Match)`,
+      recipientId,
+      recipientName: player.name,
+    });
+    setActiveSection('messages');
+  };
+
+  const handleMessageCourt = (court: CourtPlace) => {
+    if (!store.currentUser) {
+      handleOpenAuth('login', 'Log in to message Cebu court admins directly.');
+      return;
+    }
+    const recipientId = court.ownerAccountId || court.id;
+    const threadKey = `court:${court.id}:${store.currentUser.id}`;
+    setActiveThread({
+      threadKey,
+      threadType: 'court',
+      threadTitle: `${court.name} · Court Inquiry`,
+      recipientId,
+      recipientName: court.ownerName || court.name,
+    });
+    setActiveSection('messages');
+  };
+
+  const handleMessageCoach = (coach: CoachProfile) => {
+    if (!store.currentUser) {
+      handleOpenAuth('login', 'Log in to message Cebu coaches directly.');
+      return;
+    }
+    const recipientId = coach.accountId || coach.id;
+    const threadKey = `coach:${coach.id}:${store.currentUser.id}`;
+    setActiveThread({
+      threadKey,
+      threadType: 'coach',
+      threadTitle: `${coach.name} · Coaching Inquiry`,
+      recipientId,
+      recipientName: coach.name,
+    });
+    setActiveSection('messages');
+  };
+
+  const pendingAdminCount = store.currentUser
+    ? store.currentUser.role === 'court_owner'
+      ? store.bookings.filter(
+          (b) => b.courtOwnerId === store.currentUser!.id && b.status === 'pending'
+        ).length
+      : store.currentUser.role === 'coach'
+        ? store.coachingSessions.filter(
+            (cs) => cs.coachAccountId === store.currentUser!.id && cs.status === 'pending'
+          ).length
+        : 0
+    : 0;
+
+  const showGuestBlurOverlay = !store.currentUser && guestHoverSection !== null;
+
   const mainContent = (
-    <div className="min-h-screen flex flex-col bg-[#FAF7F0] text-[#14261C]">
+    <div className="min-h-screen flex flex-col bg-[#FAF7F0] text-[#14261C] relative">
       {quotaExceeded && (
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           <span>
@@ -58,25 +156,109 @@ export default function App() {
 
       <Navbar
         activeSection={activeSection}
-        onNavigate={setActiveSection}
-        onBookNowClick={handleBookNowClick}
+        currentUser={store.currentUser}
+        pendingAdminCount={pendingAdminCount}
+        messageCount={store.messages.length}
+        onNavigate={(section) => {
+          setGuestHoverSection(null);
+          setActiveSection(section);
+        }}
+        onOpenAuth={handleOpenAuth}
+        onHoverGuestLockedNav={setGuestHoverSection}
+        onLogout={() => {
+          void store.logout();
+          setActiveSection('courts');
+        }}
       />
 
-      <main className="flex-1">
+      {/* Guest Hover Blur Popout for pages aside from Courts */}
+      {showGuestBlurOverlay && (
+        <div
+          onMouseEnter={() => setGuestHoverSection(guestHoverSection)}
+          onMouseLeave={() => setGuestHoverSection(null)}
+          className="fixed inset-x-0 top-16 bottom-0 z-30 bg-[#14261C]/35 backdrop-blur-md flex items-center justify-center p-4"
+        >
+          <div className="bg-[#FAF7F0] border border-[#E2DDD0] rounded-2xl max-w-md w-full p-7 text-center shadow-2xl space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-[#1B5E3F]/10 text-[#1B5E3F] flex items-center justify-center mx-auto">
+              <Heart className="w-6 h-6" />
+            </div>
+            <h2 className="font-display text-2xl font-bold text-[#14261C]">
+              Want to try exploring a love match? Login or Create an Account
+            </h2>
+            <p className="text-xs text-[#4A5D52] leading-relaxed">
+              Sign in as a Player, Coach, or Court Owner to unlock Love Explore swipes, match
+              messaging, rankings, and Cebu court schedules.
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2.5 justify-center pt-1">
+              <button
+                type="button"
+                onClick={() => handleOpenAuth('login')}
+                className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-lg bg-[#1B5E3F] hover:bg-[#144830] text-[#FAF7F0] text-xs font-semibold cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                Log In
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenAuth('register')}
+                className="px-5 py-2.5 rounded-lg bg-[#1D5B8C] hover:bg-[#16466D] text-[#FAF7F0] text-xs font-semibold cursor-pointer"
+              >
+                Create an Account
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <main className={`flex-1 transition-all ${showGuestBlurOverlay ? 'blur-sm' : ''}`}>
         {activeSection === 'courts' && (
           <CebuCourtsExplorer
             hasMapsKey={Boolean(MAPS_API_KEY)}
+            currentUser={store.currentUser}
             bookings={store.bookings}
+            registeredCourts={store.registeredCourts}
             players={store.players}
             friendIds={store.friendIds}
             matchedIds={store.matchedIds}
+            isCourtSlotUnavailable={store.isCourtSlotUnavailable}
             onCreateBooking={store.createBooking}
-            onNavigateToExplore={() => setActiveSection('explore')}
+            onNavigateToExplore={() => {
+              if (!store.currentUser) {
+                handleOpenAuth(
+                  'login',
+                  'Want to try exploring a love match? Login or Create an Account.'
+                );
+              } else {
+                setActiveSection('explore');
+              }
+            }}
+            onNavigateToRegisterCourt={() => {
+              if (!store.currentUser) {
+                handleOpenAuth(
+                  'register',
+                  'Create a Court Owner account or log in to pin and verify your court on Google Maps.'
+                );
+              } else {
+                setActiveSection('register-court');
+              }
+            }}
+            onViewCourtCalendar={(courtId) => {
+              setCalendarCourtId(courtId);
+              setActiveSection('calendar');
+            }}
+            onMessageCourt={handleMessageCourt}
+            onRequireLoginForBooking={() =>
+              handleOpenAuth(
+                'login',
+                'Please log in or create an account before booking a Cebu tennis court.'
+              )
+            }
           />
         )}
 
         {activeSection === 'explore' && (
           <LoveExploreView
+            currentUser={store.currentUser}
             players={store.players}
             swipedLeftIds={store.swipedLeftIds}
             swipedRightIds={store.swipedRightIds}
@@ -84,6 +266,7 @@ export default function App() {
             onSwipe={store.swipePlayer}
             onResetDeck={store.resetExploreDeck}
             onSendPlayRequest={store.sendPlayRequest}
+            onMessageMatch={handleMessageMatch}
             onBookCourtWithMatch={handleBookNowClick}
           />
         )}
@@ -104,22 +287,101 @@ export default function App() {
 
         {activeSection === 'coaches' && (
           <CoachesView
+            currentUser={store.currentUser}
             coaches={store.coaches}
+            isCoachSlotUnavailable={store.isCoachSlotUnavailable}
             onBookCoaching={store.bookCoachingSession}
+            onMessageCoach={handleMessageCoach}
+            onRequireLogin={() =>
+              handleOpenAuth('login', 'Log in to request a coaching session in Cebu.')
+            }
+          />
+        )}
+
+        {activeSection === 'calendar' && (
+          <CourtCalendarView
+            currentUser={store.currentUser}
+            registeredCourts={store.registeredCourts}
+            coaches={store.coaches}
+            blockedSlots={store.blockedSlots}
+            occupiedBookings={store.occupiedBookings}
+            initialCourtId={calendarCourtId}
+            onBlockSlot={store.blockCalendarSlot}
+            onUnblockSlot={store.unblockCalendarSlot}
+            onBookOpenSlot={() => setActiveSection('courts')}
+          />
+        )}
+
+        {activeSection === 'messages' && (
+          <MessagesView
+            currentUser={store.currentUser}
+            messages={store.messages}
+            players={store.players}
+            matchedIds={store.matchedIds}
+            initialThread={activeThread}
+            onSendMessage={store.sendMessage}
+            onRequireLogin={() => handleOpenAuth('login')}
           />
         )}
 
         {activeSection === 'hub' && (
           <MyHubView
+            currentUser={store.currentUser}
             bookings={store.bookings}
+            registeredCourts={store.registeredCourts}
             playRequests={store.playRequests}
             coachingSessions={store.coachingSessions}
             players={store.players}
             friendIds={store.friendIds}
             matchedIds={store.matchedIds}
-            onCancelBooking={store.cancelBooking}
+            onDecideBooking={store.decideBooking}
+            onDecideCoachingSession={store.decideCoachingSession}
             onRespondPlayRequest={store.respondToPlayRequest}
             onGoToCourts={handleBookNowClick}
+            onGoToCalendar={() => setActiveSection('calendar')}
+            onGoToMessages={() => setActiveSection('messages')}
+            onGoToRegisterCourt={() => setActiveSection('register-court')}
+          />
+        )}
+
+        {(activeSection === 'profile' || activeSection === 'settings') && (
+          <ProfileSettingsView
+            key={activeSection}
+            mode={activeSection}
+            currentUser={store.currentUser}
+            onUpdateProfile={store.updateProfile}
+            onNavigateRegisterCourt={() => setActiveSection('register-court')}
+            onLogout={() => {
+              void store.logout();
+              setActiveSection('courts');
+            }}
+            onRequireLogin={() => handleOpenAuth('login')}
+          />
+        )}
+
+        {activeSection === 'register-court' && (
+          <RegisterCourtView
+            hasMapsKey={Boolean(MAPS_API_KEY)}
+            currentUser={store.currentUser}
+            onRequireLogin={() =>
+              handleOpenAuth(
+                'register',
+                'Create a Court Owner account or log in to register and verify your court.'
+              )
+            }
+            onRegisterCourt={store.registerCourt}
+            onDoneNavigate={() => setActiveSection('hub')}
+          />
+        )}
+
+        {activeSection === 'auth' && (
+          <AuthView
+            key={authTab}
+            initialTab={authTab}
+            bannerMessage={authBanner}
+            onLogin={store.login}
+            onRegister={store.register}
+            onSuccess={handleAuthSuccess}
           />
         )}
       </main>
@@ -128,7 +390,9 @@ export default function App() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-[#4A5D52]">
           <div className="space-y-1">
             <p className="font-display text-base font-bold text-[#14261C]">Love Court</p>
-            <p>Tennis court booking, Love Explore matchmaking, and coaching across Cebu, Philippines.</p>
+            <p>
+              Tennis court booking, Love Explore matchmaking, and coaching across Cebu, Philippines.
+            </p>
           </div>
           <div className="flex flex-wrap items-center gap-5">
             <button
@@ -140,24 +404,36 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveSection('explore')}
+              onClick={() =>
+                store.currentUser
+                  ? setActiveSection('explore')
+                  : handleOpenAuth('login', 'Want to try exploring a love match? Login or Create an Account.')
+              }
               className="hover:text-[#14261C] cursor-pointer"
             >
               Love Explore
             </button>
             <button
               type="button"
-              onClick={() => setActiveSection('players')}
+              onClick={() =>
+                store.currentUser
+                  ? setActiveSection('register-court')
+                  : handleOpenAuth('register')
+              }
               className="hover:text-[#14261C] cursor-pointer"
             >
-              Rankings &amp; Kudos
+              Register Your Court
             </button>
             <button
               type="button"
-              onClick={() => setActiveSection('coaches')}
+              onClick={() =>
+                store.currentUser
+                  ? setActiveSection('calendar')
+                  : handleOpenAuth('login', 'Log in to view court calendars.')
+              }
               className="hover:text-[#14261C] cursor-pointer"
             >
-              Coaches
+              Calendar
             </button>
           </div>
         </div>

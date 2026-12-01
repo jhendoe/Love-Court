@@ -10,16 +10,20 @@ import {
   useMapsLibrary,
 } from '@vis.gl/react-google-maps';
 import {
+  Building2,
   Calendar,
-  CheckCircle2,
   Clock,
   ExternalLink,
   Globe,
   List,
+  Lock,
+  Mail,
   Map as MapIcon,
   MapPin,
+  MessageSquare,
   Phone,
   Search,
+  ShieldCheck,
   SplitSquareHorizontal,
   Star,
   X,
@@ -31,20 +35,47 @@ import {
   TIME_SLOTS,
 } from '../data/cebuCommunityData';
 import {
+  AuthAccount,
   CebuRegion,
   CourtBooking,
   CourtPlace,
   PlayerProfile,
+  RegisteredCourt,
 } from '../types/lovecourt';
 
 interface CebuCourtsExplorerProps {
   hasMapsKey: boolean;
+  currentUser: AuthAccount | null;
   bookings: CourtBooking[];
+  registeredCourts: RegisteredCourt[];
   players: PlayerProfile[];
   friendIds: string[];
   matchedIds: string[];
-  onCreateBooking: (input: Omit<CourtBooking, 'id' | 'status' | 'createdAt'>) => CourtBooking;
+  isCourtSlotUnavailable: (
+    courtId: string,
+    date: string,
+    timeSlot: string,
+    courtNumber?: number
+  ) => {unavailable: boolean; reason: string};
+  onCreateBooking: (input: {
+    courtId: string;
+    courtName: string;
+    courtAddress: string;
+    municipality: string;
+    courtOwnerId?: string;
+    date: string;
+    timeSlot: string;
+    courtNumber: number;
+    format: CourtBooking['format'];
+    invitedPlayerId?: string;
+    invitedPlayerName?: string;
+    totalPhp: number;
+  }) => Promise<{ok: boolean; booking?: CourtBooking; error?: string}>;
   onNavigateToExplore: () => void;
+  onNavigateToRegisterCourt: () => void;
+  onViewCourtCalendar: (courtId: string) => void;
+  onMessageCourt: (court: CourtPlace) => void;
+  onRequireLoginForBooking: () => void;
 }
 
 const CEBU_CENTER = {lat: 10.3157, lng: 123.8854};
@@ -239,24 +270,33 @@ function CourtMarkerItem({
         position={court.location}
         title={court.name}
         onClick={() => onSelect(court)}
-        zIndex={isSelected ? 50 : 1}
+        zIndex={isSelected ? 50 : court.isRegisteredPartner ? 20 : 1}
       >
         <Pin
-          background={isSelected ? '#1D5B8C' : '#1B5E3F'}
+          background={
+            isSelected
+              ? '#1D5B8C'
+              : court.isRegisteredPartner
+                ? '#0E3824'
+                : '#1B5E3F'
+          }
           borderColor={isSelected ? '#0F3654' : '#0E3824'}
           glyphColor="#FAF7F0"
-          scale={isSelected ? 1.2 : 1.0}
+          scale={isSelected ? 1.2 : court.isRegisteredPartner ? 1.1 : 1.0}
         />
       </AdvancedMarker>
 
       {isSelected && marker && (
         <InfoWindow
           anchor={marker}
-          maxWidth={290}
+          maxWidth={300}
           onCloseClick={() => onSelect(court)}
         >
           <div className="p-1 font-sans text-[#14261C]">
-            <p className="text-xs font-medium text-[#1D5B8C] mb-0.5">{court.municipality}</p>
+            <p className="text-xs font-medium text-[#1D5B8C] mb-0.5">
+              {court.municipality}
+              {court.isRegisteredPartner ? ' · Verified Partner' : ''}
+            </p>
             <h4 className="font-display text-base font-bold leading-snug mb-1">
               {court.name}
             </h4>
@@ -294,12 +334,19 @@ function CourtMarkerItem({
 
 export function CebuCourtsExplorer({
   hasMapsKey,
+  currentUser,
   bookings,
+  registeredCourts,
   players,
   friendIds,
   matchedIds,
+  isCourtSlotUnavailable,
   onCreateBooking,
   onNavigateToExplore,
+  onNavigateToRegisterCourt,
+  onViewCourtCalendar,
+  onMessageCourt,
+  onRequireLoginForBooking,
 }: CebuCourtsExplorerProps) {
   const map = useMap();
   const placesLib = useMapsLibrary('places');
@@ -309,7 +356,7 @@ export function CebuCourtsExplorer({
   const [regionFilter, setRegionFilter] = useState<CebuRegion>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  const [courts, setCourts] = useState<CourtPlace[]>([]);
+  const [placesCourts, setPlacesCourts] = useState<CourtPlace[]>([]);
   const [isLoadingCourts, setIsLoadingCourts] = useState(false);
   const [courtsError, setCourtsError] = useState<string | null>(null);
 
@@ -325,6 +372,8 @@ export function CebuCourtsExplorer({
   const [bookingFormat, setBookingFormat] = useState<CourtBooking['format']>('Singles');
   const [invitedPlayerId, setInvitedPlayerId] = useState('');
   const [bookingSuccess, setBookingSuccess] = useState<CourtBooking | null>(null);
+  const [bookingError, setBookingError] = useState<string | null>(null);
+  const [submittingBooking, setSubmittingBooking] = useState(false);
 
   const invitablePlayers = useMemo(() => {
     const priorityIds = new Set([...matchedIds, ...friendIds]);
@@ -420,7 +469,7 @@ export function CebuCourtsExplorer({
       }
 
       const list = Object.values(resultsById);
-      setCourts(list);
+      setPlacesCourts(list);
       if (list.length > 0 && !selectedCourt) {
         setSelectedCourt(list[0]);
       }
@@ -436,10 +485,34 @@ export function CebuCourtsExplorer({
   }, [placesLib, selectedCourt]);
 
   useEffect(() => {
-    if (hasMapsKey && placesLib && courts.length === 0 && !isLoadingCourts) {
+    if (hasMapsKey && placesLib && placesCourts.length === 0 && !isLoadingCourts) {
       void fetchCebuCourts();
     }
-  }, [hasMapsKey, placesLib, courts.length, isLoadingCourts, fetchCebuCourts]);
+  }, [hasMapsKey, placesLib, placesCourts.length, isLoadingCourts, fetchCebuCourts]);
+
+  // Merge Verified Love Court Partner courts + Google Places courts
+  const courts = useMemo(() => {
+    const partnerPlaces: CourtPlace[] = registeredCourts.map((rc) => ({
+      id: rc.id,
+      name: rc.name,
+      address: rc.address,
+      municipality: rc.municipality,
+      region: rc.region,
+      location: {lat: rc.lat, lng: rc.lng},
+      phone: rc.phone,
+      email: rc.email,
+      website: rc.website,
+      openingHours: [rc.openingHours],
+      surfaceType: rc.surfaceType,
+      hourlyRatePhp: rc.hourlyRatePhp,
+      courtCount: rc.courtCount,
+      isRegisteredPartner: true,
+      ownerAccountId: rc.ownerAccountId,
+      ownerName: rc.ownerName,
+      isVerified: rc.isVerified,
+    }));
+    return [...partnerPlaces, ...placesCourts];
+  }, [registeredCourts, placesCourts]);
 
   const handleRegionChange = (region: CebuRegion) => {
     setRegionFilter(region);
@@ -479,21 +552,41 @@ export function CebuCourtsExplorer({
     setSelectedCourt(court);
     setProfileModalCourt(court);
     setBookingSuccess(null);
+    setBookingError(null);
     if (map) {
       map.panTo(court.location);
     }
   };
 
-  const handleConfirmBooking = (e: FormEvent) => {
+  const handleConfirmBooking = async (e: FormEvent) => {
     e.preventDefault();
     if (!profileModalCourt) return;
+    if (!currentUser) {
+      setProfileModalCourt(null);
+      onRequireLoginForBooking();
+      return;
+    }
 
+    const slotCheck = isCourtSlotUnavailable(
+      profileModalCourt.id,
+      bookingDate,
+      bookingSlot,
+      bookingCourtNum
+    );
+    if (slotCheck.unavailable) {
+      setBookingError(`${slotCheck.reason}: please choose an open date or time slot.`);
+      return;
+    }
+
+    setBookingError(null);
+    setSubmittingBooking(true);
     const invited = players.find((p) => p.id === invitedPlayerId);
-    const created = onCreateBooking({
+    const res = await onCreateBooking({
       courtId: profileModalCourt.id,
       courtName: profileModalCourt.name,
       courtAddress: profileModalCourt.address,
       municipality: profileModalCourt.municipality,
+      courtOwnerId: profileModalCourt.ownerAccountId,
       date: bookingDate,
       timeSlot: bookingSlot,
       courtNumber: bookingCourtNum,
@@ -502,7 +595,12 @@ export function CebuCourtsExplorer({
       invitedPlayerName: invited?.name,
       totalPhp: profileModalCourt.hourlyRatePhp,
     });
-    setBookingSuccess(created);
+    setSubmittingBooking(false);
+    if (!res.ok || !res.booking) {
+      setBookingError(res.error || 'Could not submit booking request.');
+      return;
+    }
+    setBookingSuccess(res.booking);
   };
 
   const scrollToFinder = () => {
@@ -547,6 +645,14 @@ export function CebuCourtsExplorer({
               >
                 Open Love Explore
               </button>
+              <button
+                type="button"
+                onClick={onNavigateToRegisterCourt}
+                className="inline-flex items-center gap-1.5 px-5 py-3 rounded-lg border border-[#E2DDD0] bg-[#FAF7F0] hover:bg-[#F3EFE4] text-[#14261C] text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Building2 className="w-4 h-4 text-[#1B5E3F]" />
+                Register Your Court
+              </button>
             </div>
           </div>
 
@@ -585,15 +691,15 @@ export function CebuCourtsExplorer({
             </p>
           </div>
           <div className="bg-[#FFFFFF] border border-[#E2DDD0] rounded-xl p-4">
-            <p className="text-xs text-[#4A5D52] mb-1">My Confirmed Bookings</p>
+            <p className="text-xs text-[#4A5D52] mb-1">My Active / Pending Requests</p>
             <p className="font-mono text-2xl font-semibold text-[#1B5E3F] tabular-nums">
-              {bookings.filter((b) => b.status === 'confirmed').length}
+              {bookings.filter((b) => b.status === 'confirmed' || b.status === 'pending').length}
             </p>
           </div>
           <div className="bg-[#FFFFFF] border border-[#E2DDD0] rounded-xl p-4">
-            <p className="text-xs text-[#4A5D52] mb-1">Coverage Area</p>
-            <p className="font-mono text-lg font-semibold text-[#14261C] pt-1">
-              Cebu City &amp; Province
+            <p className="text-xs text-[#4A5D52] mb-1">Verified Partner Courts</p>
+            <p className="font-mono text-2xl font-semibold text-[#14261C] tabular-nums">
+              {registeredCourts.length}
             </p>
           </div>
         </div>
@@ -772,7 +878,7 @@ export function CebuCourtsExplorer({
                 </div>
               )}
 
-              {!isLoadingCourts && courtsError && (
+              {!isLoadingCourts && courtsError && filteredCourts.length === 0 && (
                 <div className="col-span-full bg-[#FFFFFF] border border-[#E2DDD0] rounded-xl p-6 text-center">
                   <p className="text-sm text-[#14261C] font-medium mb-2">
                     Could not load Cebu courts
@@ -788,7 +894,7 @@ export function CebuCourtsExplorer({
                 </div>
               )}
 
-              {!isLoadingCourts && !courtsError && filteredCourts.length === 0 && (
+              {!isLoadingCourts && filteredCourts.length === 0 && !courtsError && (
                 <div className="col-span-full bg-[#FFFFFF] border border-[#E2DDD0] rounded-xl p-8 text-center">
                   <p className="text-sm font-semibold text-[#14261C] mb-1">
                     No courts match that filter in Cebu
@@ -809,58 +915,74 @@ export function CebuCourtsExplorer({
                 </div>
               )}
 
-              {!isLoadingCourts &&
-                filteredCourts.map((court) => {
-                  const active = selectedCourt?.id === court.id;
-                  return (
-                    <article
-                      key={court.id}
-                      className={`bg-[#FFFFFF] border rounded-xl p-4 transition-colors ${
-                        active
-                          ? 'border-[#1D5B8C] ring-1 ring-[#1D5B8C]'
-                          : 'border-[#E2DDD0] hover:border-[#1B5E3F]/50'
-                      } ${viewMode === 'list' ? 'h-full flex flex-col justify-between' : ''}`}
-                    >
-                      <div>
-                        <div className="flex items-start justify-between gap-3 mb-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleSelectCourtPin(court)}
-                            className="text-left font-display text-lg font-bold text-[#14261C] hover:text-[#1B5E3F] transition-colors cursor-pointer"
-                          >
-                            {court.name}
-                          </button>
-                          <span className="font-mono text-sm font-semibold text-[#1B5E3F] whitespace-nowrap shrink-0 tabular-nums">
-                            ₱{court.hourlyRatePhp}/hr
-                          </span>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-[#4A5D52] mb-2">
-                          <span className="font-medium text-[#1D5B8C]">{court.municipality}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{court.surfaceType}</span>
-                          <span aria-hidden="true">·</span>
-                          <span className="tabular-nums">{court.courtCount} courts</span>
-                          {court.rating !== undefined && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="inline-flex items-center gap-1 text-[#14261C] font-medium tabular-nums">
-                                <Star className="w-3 h-3 fill-[#1B5E3F] text-[#1B5E3F]" />
-                                {court.rating.toFixed(1)}
-                              </span>
-                            </>
-                          )}
-                        </div>
-
-                        <p className="text-xs text-[#4A5D52] leading-relaxed mb-3">
-                          {court.address}
-                        </p>
+              {filteredCourts.map((court) => {
+                const active = selectedCourt?.id === court.id;
+                return (
+                  <article
+                    key={court.id}
+                    className={`bg-[#FFFFFF] border rounded-xl p-4 transition-colors ${
+                      active
+                        ? 'border-[#1D5B8C] ring-1 ring-[#1D5B8C]'
+                        : 'border-[#E2DDD0] hover:border-[#1B5E3F]/50'
+                    } ${viewMode === 'list' ? 'h-full flex flex-col justify-between' : ''}`}
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-3 mb-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleSelectCourtPin(court)}
+                          className="text-left font-display text-lg font-bold text-[#14261C] hover:text-[#1B5E3F] transition-colors cursor-pointer"
+                        >
+                          {court.name}
+                        </button>
+                        <span className="font-mono text-sm font-semibold text-[#1B5E3F] whitespace-nowrap shrink-0 tabular-nums">
+                          ₱{court.hourlyRatePhp}/hr
+                        </span>
                       </div>
 
-                      <div className="flex items-center justify-between gap-3 pt-3 border-t border-[#E2DDD0]/70">
-                        <span className="text-xs text-[#4A5D52] truncate">
-                          {court.phone ?? 'Contact via court profile'}
-                        </span>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[#4A5D52] mb-2">
+                        {court.isVerified && (
+                          <>
+                            <span className="inline-flex items-center gap-1 font-semibold text-[#1B5E3F]">
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              Verified Partner
+                            </span>
+                            <span aria-hidden="true">·</span>
+                          </>
+                        )}
+                        <span className="font-medium text-[#1D5B8C]">{court.municipality}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{court.surfaceType}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">{court.courtCount} courts</span>
+                        {court.rating !== undefined && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-1 text-[#14261C] font-medium tabular-nums">
+                              <Star className="w-3 h-3 fill-[#1B5E3F] text-[#1B5E3F]" />
+                              {court.rating.toFixed(1)}
+                            </span>
+                          </>
+                        )}
+                      </div>
+
+                      <p className="text-xs text-[#4A5D52] leading-relaxed mb-3">
+                        {court.address}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#E2DDD0]/70">
+                      <span className="text-xs text-[#4A5D52] truncate">
+                        {court.phone ?? 'Contact via court profile'}
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onViewCourtCalendar(court.id)}
+                          className="px-2.5 py-1.5 rounded-lg border border-[#E2DDD0] bg-[#FAF7F0] hover:bg-[#F3EFE4] text-[#14261C] text-xs font-semibold cursor-pointer"
+                        >
+                          Calendar
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleOpenCourtProfile(court)}
@@ -869,9 +991,10 @@ export function CebuCourtsExplorer({
                           Profile &amp; Book
                         </button>
                       </div>
-                    </article>
-                  );
-                })}
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           )}
         </div>
@@ -890,6 +1013,7 @@ export function CebuCourtsExplorer({
               <div>
                 <p className="text-xs font-medium text-[#1D5B8C]">
                   {profileModalCourt.municipality} · Court Profile
+                  {profileModalCourt.isVerified ? ' · Verified on Love Court' : ''}
                 </p>
                 <h3
                   id="court-profile-title"
@@ -922,7 +1046,7 @@ export function CebuCourtsExplorer({
 
               {/* Google Maps Place Details & Contact Info */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-[#FFFFFF] border border-[#E2DDD0] rounded-xl p-5">
-                <div className="space-y-3">
+                <div className="space-y-2.5">
                   <h4 className="text-sm font-bold text-[#14261C]">Location &amp; Contact</h4>
                   <p className="text-xs text-[#4A5D52] flex items-start gap-2 leading-relaxed">
                     <MapPin className="w-4 h-4 text-[#1B5E3F] shrink-0 mt-0.5" />
@@ -932,6 +1056,12 @@ export function CebuCourtsExplorer({
                     <Phone className="w-4 h-4 text-[#1B5E3F] shrink-0" />
                     <span>{profileModalCourt.phone ?? 'Phone not listed on Google Maps'}</span>
                   </p>
+                  {profileModalCourt.email && (
+                    <p className="text-xs text-[#14261C] flex items-center gap-2">
+                      <Mail className="w-4 h-4 text-[#1B5E3F] shrink-0" />
+                      <span>{profileModalCourt.email}</span>
+                    </p>
+                  )}
                   {profileModalCourt.website && (
                     <a
                       href={profileModalCourt.website}
@@ -943,17 +1073,43 @@ export function CebuCourtsExplorer({
                       <span className="truncate">{profileModalCourt.website}</span>
                     </a>
                   )}
-                  {profileModalCourt.googleMapsUri && (
-                    <a
-                      href={profileModalCourt.googleMapsUri}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B5E3F] hover:underline"
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {profileModalCourt.googleMapsUri && (
+                      <a
+                        href={profileModalCourt.googleMapsUri}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B5E3F] hover:underline"
+                      >
+                        Open in Google Maps
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = profileModalCourt;
+                        setProfileModalCourt(null);
+                        onMessageCourt(target);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1D5B8C] text-[#FAF7F0] text-xs font-semibold cursor-pointer"
                     >
-                      Open in Google Maps
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
-                  )}
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      Message Court
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const id = profileModalCourt.id;
+                        setProfileModalCourt(null);
+                        onViewCourtCalendar(id);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E2DDD0] bg-[#FAF7F0] text-[#14261C] text-xs font-semibold cursor-pointer"
+                    >
+                      <Calendar className="w-3.5 h-3.5 text-[#1B5E3F]" />
+                      View Calendar
+                    </button>
+                  </div>
                 </div>
 
                 <div className="space-y-2.5">
@@ -982,27 +1138,41 @@ export function CebuCourtsExplorer({
               </div>
 
               {/* Book a Court Form */}
-              {bookingSuccess ? (
-                <div className="bg-[#1B5E3F]/10 border border-[#1B5E3F]/30 rounded-xl p-6 text-center space-y-3">
-                  <CheckCircle2 className="w-10 h-10 text-[#1B5E3F] mx-auto" />
+              {!currentUser ? (
+                <div className="bg-[#FFFFFF] border border-[#1D5B8C]/40 rounded-xl p-6 text-center space-y-3">
+                  <Lock className="w-8 h-8 text-[#1D5B8C] mx-auto" />
                   <h4 className="font-display text-xl font-bold text-[#14261C]">
-                    Court Reservation Confirmed
+                    Log in to Book This Cebu Court
+                  </h4>
+                  <p className="text-sm text-[#4A5D52] max-w-md mx-auto">
+                    Create an account or log in so your booking request appears as Pending Request
+                    and court admins can send your confirmation message.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileModalCourt(null);
+                      onRequireLoginForBooking();
+                    }}
+                    className="px-6 py-2.5 rounded-lg bg-[#1B5E3F] hover:bg-[#144830] text-[#FAF7F0] text-sm font-semibold cursor-pointer"
+                  >
+                    Log In or Create Account to Book
+                  </button>
+                </div>
+              ) : bookingSuccess ? (
+                <div className="bg-[#1D5B8C]/10 border border-[#1D5B8C]/30 rounded-xl p-6 text-center space-y-3">
+                  <Clock className="w-10 h-10 text-[#1D5B8C] mx-auto" />
+                  <h4 className="font-display text-xl font-bold text-[#14261C]">
+                    Pending Request Submitted
                   </h4>
                   <p className="text-sm text-[#4A5D52]">
-                    Booked <strong className="text-[#14261C]">{bookingSuccess.courtName}</strong>{' '}
-                    (Court #{bookingSuccess.courtNumber}) on{' '}
+                    Your request for{' '}
+                    <strong className="text-[#14261C]">{bookingSuccess.courtName}</strong> (Court #
+                    {bookingSuccess.courtNumber}) on{' '}
                     <span className="font-mono">{bookingSuccess.date}</span> at{' '}
-                    <span className="font-mono">{bookingSuccess.timeSlot}</span>.
-                    {bookingSuccess.invitedPlayerName && (
-                      <span>
-                        {' '}
-                        Rally invite sent to{' '}
-                        <strong className="text-[#1D5B8C]">
-                          {bookingSuccess.invitedPlayerName}
-                        </strong>
-                        .
-                      </span>
-                    )}
+                    <span className="font-mono">{bookingSuccess.timeSlot}</span> is now{' '}
+                    <strong className="text-[#1D5B8C]">Pending Request</strong> and queued for
+                    court admin review. You will receive a message once approved or declined.
                   </p>
                   <div className="pt-2 flex justify-center gap-3">
                     <button
@@ -1010,7 +1180,7 @@ export function CebuCourtsExplorer({
                       onClick={() => setBookingSuccess(null)}
                       className="px-4 py-2 rounded-lg border border-[#E2DDD0] bg-[#FFFFFF] text-xs font-semibold text-[#14261C] cursor-pointer"
                     >
-                      Book Another Slot
+                      Request Another Slot
                     </button>
                     <button
                       type="button"
@@ -1026,9 +1196,20 @@ export function CebuCourtsExplorer({
                   onSubmit={handleConfirmBooking}
                   className="bg-[#FFFFFF] border border-[#E2DDD0] rounded-xl p-5 space-y-4"
                 >
-                  <h4 className="font-display text-lg font-bold text-[#14261C]">
-                    Book This Court
-                  </h4>
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="font-display text-lg font-bold text-[#14261C]">
+                      Request Court Booking
+                    </h4>
+                    <span className="text-xs text-[#4A5D52]">
+                      Grayed slots are already booked or blocked
+                    </span>
+                  </div>
+
+                  {bookingError && (
+                    <div className="bg-red-50 border border-red-200 text-red-900 rounded-lg px-3 py-2 text-xs font-medium">
+                      {bookingError}
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <label className="block space-y-1.5">
@@ -1055,11 +1236,19 @@ export function CebuCourtsExplorer({
                         onChange={(e) => setBookingSlot(e.target.value)}
                         className="w-full px-3 py-2 text-sm bg-[#FAF7F0] border border-[#E2DDD0] rounded-lg text-[#14261C]"
                       >
-                        {TIME_SLOTS.map((slot) => (
-                          <option key={slot} value={slot}>
-                            {slot}
-                          </option>
-                        ))}
+                        {TIME_SLOTS.map((slot) => {
+                          const status = isCourtSlotUnavailable(
+                            profileModalCourt.id,
+                            bookingDate,
+                            slot,
+                            bookingCourtNum
+                          );
+                          return (
+                            <option key={slot} value={slot} disabled={status.unavailable}>
+                              {slot} {status.unavailable ? `— ${status.reason}` : ''}
+                            </option>
+                          );
+                        })}
                       </select>
                     </label>
 
@@ -1097,6 +1286,36 @@ export function CebuCourtsExplorer({
                     </label>
                   </div>
 
+                  {/* Quick Slot Status Grid */}
+                  <div className="grid grid-cols-3 gap-2 pt-1">
+                    {TIME_SLOTS.map((slot) => {
+                      const status = isCourtSlotUnavailable(
+                        profileModalCourt.id,
+                        bookingDate,
+                        slot,
+                        bookingCourtNum
+                      );
+                      const isPicked = bookingSlot === slot && !status.unavailable;
+                      return (
+                        <button
+                          key={slot}
+                          type="button"
+                          disabled={status.unavailable}
+                          onClick={() => setBookingSlot(slot)}
+                          className={`px-2 py-1.5 rounded-lg border font-mono text-[11px] tabular-nums transition-colors ${
+                            status.unavailable
+                              ? 'bg-[#E6E4DD] border-[#CFCBC0] text-[#7A847E] cursor-not-allowed line-through'
+                              : isPicked
+                                ? 'bg-[#1B5E3F] border-[#1B5E3F] text-[#FAF7F0] font-semibold cursor-pointer'
+                                : 'bg-[#FAF7F0] border-[#E2DDD0] text-[#14261C] hover:border-[#1B5E3F] cursor-pointer'
+                          }`}
+                        >
+                          {slot}
+                        </button>
+                      );
+                    })}
+                  </div>
+
                   <label className="block space-y-1.5">
                     <span className="text-xs font-semibold text-[#14261C]">
                       Invite a Match or Friend (Optional)
@@ -1124,9 +1343,10 @@ export function CebuCourtsExplorer({
                     </div>
                     <button
                       type="submit"
-                      className="px-6 py-2.5 rounded-lg bg-[#1B5E3F] hover:bg-[#144830] text-[#FAF7F0] text-sm font-semibold transition-colors cursor-pointer"
+                      disabled={submittingBooking}
+                      className="px-6 py-2.5 rounded-lg bg-[#1B5E3F] hover:bg-[#144830] disabled:opacity-60 text-[#FAF7F0] text-sm font-semibold transition-colors cursor-pointer"
                     >
-                      Confirm Court Booking
+                      {submittingBooking ? 'Submitting Request...' : 'Send Booking Request'}
                     </button>
                   </div>
                 </form>
