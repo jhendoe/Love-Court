@@ -132,7 +132,7 @@ npm start
 1. **Full-Stack Deployment (Cloud Run / Render / Railway / Fly.io)**
    - Build command: `npm run build`
    - Start command: `npm start` (`NODE_ENV=production node server.ts` via `tsx`)
-   - `server.ts` serves all API endpoints under `/api/*`, returns JSON `404` for unknown `/api/*` paths, serves static assets from `dist/`, and falls back all sub-page URLs (`/courts`, `/explore`, `/players`, `/coaches`, `/calendar`, `/messages`, `/hub`, `/profile`, `/settings`, `/register-court`, `/login`) to `dist/index.html` so hard refreshes never trigger a 404.
+   - `server.ts` serves all API endpoints under `/api/*`, serves static assets from `dist/`, and falls back all sub-page URLs (`/courts`, `/explore`, `/players`, `/coaches`, `/calendar`, `/messages`, `/hub`, `/profile`, `/settings`, `/register-court`, `/login`) to `dist/index.html` with HTTP `200` so hard refreshes never trigger a 404.
 2. **Static Hosting Fallback Note (Vercel / Netlify / Cloudflare Pages / GitHub Pages)**
    - If deploying the frontend bundle separately onto a static host, ensure a catch-all rewrite rule routes non-asset paths to `/index.html` (e.g. `/* -> /index.html` HTTP 200) so refreshing sub-pages works cleanly without 404 errors.
 

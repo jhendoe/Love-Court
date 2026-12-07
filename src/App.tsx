@@ -14,7 +14,6 @@ import {LoveExploreView} from './components/LoveExploreView';
 import {ActiveThreadTarget, MessagesView} from './components/MessagesView';
 import {MyHubView} from './components/MyHubView';
 import {Navbar} from './components/Navbar';
-import {NotFoundView} from './components/NotFoundView';
 import {PlayersAndGamesView} from './components/PlayersAndGamesView';
 import {ProfileSettingsView} from './components/ProfileSettingsView';
 import {RegisterCourtView} from './components/RegisterCourtView';
@@ -31,9 +30,6 @@ export default function App() {
   const [activeSection, setActiveSection] = useState<AppSection>(() =>
     typeof window !== 'undefined' ? parseSectionFromPath(window.location.pathname) : 'courts'
   );
-  const [requestedPath, setRequestedPath] = useState<string>(() =>
-    typeof window !== 'undefined' ? window.location.pathname : '/courts'
-  );
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
   const [authBanner, setAuthBanner] = useState<string | null>(null);
   const [guestHoverSection, setGuestHoverSection] = useState<AppSection | null>(null);
@@ -47,16 +43,12 @@ export default function App() {
     setGuestHoverSection(null);
     setActiveSection(section);
     pushSectionUrl(section);
-    if (typeof window !== 'undefined') {
-      setRequestedPath(window.location.pathname);
-    }
   }, []);
 
   useEffect(() => {
     const handleQuota = () => setQuotaExceeded(true);
     const handlePopState = () => {
       setGuestHoverSection(null);
-      setRequestedPath(window.location.pathname);
       setActiveSection(parseSectionFromPath(window.location.pathname));
     };
 
@@ -472,18 +464,6 @@ export default function App() {
             onLogin={store.login}
             onRegister={store.register}
             onSuccess={handleAuthSuccess}
-          />
-        )}
-
-        {activeSection === 'not-found' && (
-          <NotFoundView
-            requestedPath={requestedPath}
-            currentUser={store.currentUser}
-            courtsCount={store.registeredCourts.length}
-            playersCount={store.players.length}
-            coachesCount={store.coaches.length}
-            onNavigate={navigateTo}
-            onRequireLogin={(reason) => handleOpenAuth('login', reason)}
           />
         )}
       </main>

@@ -1564,48 +1564,8 @@ async function startServer() {
     }
   });
 
-  // Catch unknown API routes dynamically with request context before SPA fallback
-  app.all('/api/*', (req, res) => {
-    res.status(404).json({
-      error: `API endpoint not found: ${req.method} ${req.originalUrl}`,
-      status: 404,
-      method: req.method,
-      path: req.originalUrl,
-      timestamp: new Date().toISOString(),
-      availableEndpoints: [
-        '/api/health',
-        '/api/state',
-        '/api/auth/login',
-        '/api/auth/register',
-        '/api/auth/profile',
-        '/api/courts/register',
-        '/api/bookings',
-        '/api/coaching-sessions',
-        '/api/calendar/block',
-        '/api/messages',
-        '/api/shared-games',
-      ],
-    });
-  });
-
-  // --- Vite Dev Middleware or Static Production Build with Dynamic SPA Routing ---
+  // --- Vite Dev Middleware or Static Production Build with SPA Fallback Routing ---
   const isProd = process.env.NODE_ENV === 'production';
-  const validSpaPaths = new Set([
-    '/',
-    '/courts',
-    '/explore',
-    '/players',
-    '/coaches',
-    '/calendar',
-    '/messages',
-    '/hub',
-    '/profile',
-    '/settings',
-    '/register-court',
-    '/login',
-    '/register',
-    '/auth',
-  ]);
 
   if (!isProd) {
     const vite = await createViteServer({
@@ -1616,18 +1576,12 @@ async function startServer() {
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
-    app.get('*', (req, res) => {
-      const normalized = req.path.trim().toLowerCase().replace(/\/+$/, '') || '/';
+    app.get('*', (_req, res) => {
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
-        const statusCode = validSpaPaths.has(normalized) ? 200 : 404;
-        res.status(statusCode).sendFile(indexFile);
+        res.status(200).sendFile(indexFile);
       } else {
-        res.status(404).json({
-          error: `Frontend build not found for ${req.originalUrl}. Run npm run build first.`,
-          status: 404,
-          path: req.originalUrl,
-        });
+        res.status(200).end();
       }
     });
   }
