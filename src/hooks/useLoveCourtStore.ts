@@ -5,6 +5,7 @@ import {
   INITIAL_PLAY_REQUESTS,
   INITIAL_SHARED_GAMES,
 } from '../data/cebuCommunityData';
+import {loveCourtApi} from '../services/loveCourtApi';
 import {
   AuthAccount,
   BlockedCalendarSlot,
@@ -49,6 +50,7 @@ interface StoreState {
   playRequests: PlayRequest[];
   sharedGames: SharedGame[];
   isLoadingState: boolean;
+  stateError: string | null;
 }
 
 function mapPlayerRow(r: Record<string, unknown>): PlayerProfile {
@@ -251,19 +253,25 @@ export function useLoveCourtStore() {
     playRequests: INITIAL_PLAY_REQUESTS,
     sharedGames: INITIAL_SHARED_GAMES,
     isLoadingState: true,
+    stateError: null,
   });
 
-  const refreshState = useCallback(async (tokenOverride?: string | null) => {
-    const token = tokenOverride !== undefined ? tokenOverride : state.authToken;
-    try {
-      const headers: HeadersInit = {};
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-      const res = await fetch('/api/state', {headers});
-      if (!res.ok) return;
-      const data = (await res.json()) as Record<string, unknown[]>;
+  const refreshState = useCallback(
+    async (tokenOverride?: string | null) => {
+      const token = tokenOverride !== undefined ? tokenOverride : state.authToken;
+      setState((prev) => ({...prev, isLoadingState: true}));
 
+      const res = await loveCourtApi.fetchState(token);
+      if (!res.ok || !res.data) {
+        setState((prev) => ({
+          ...prev,
+          isLoadingState: false,
+          stateError: res.error || 'Could not sync with Love Court database.',
+        }));
+        return;
+      }
+
+      const data = res.data;
       const swipes = (data.swipes ?? []) as Record<string, unknown>[];
       const swipedLeftIds = swipes
         .filter((s) => s.direction === 'left')
@@ -327,11 +335,11 @@ export function useLoveCourtStore() {
             ? (data.sharedGames as Record<string, unknown>[]).map(mapSharedGameRow)
             : INITIAL_SHARED_GAMES,
         isLoadingState: false,
+        stateError: null,
       }));
-    } catch {
-      setState((prev) => ({...prev, isLoadingState: false}));
-    }
-  }, [state.authToken]);
+    },
+    [state.authToken]
+  );
 
   useEffect(() => {
     void refreshState();
@@ -342,33 +350,17 @@ export function useLoveCourtStore() {
       email: string,
       password: string
     ): Promise<{ok: boolean; error?: string; account?: AuthAccount}> => {
-      try {
-        const res = await fetch('/api/auth/login', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({email, password}),
-        });
-        const data = (await res.json()) as {
-          token?: string;
-          account?: AuthAccount;
-          error?: string;
-        };
-        if (!res.ok || !data.token || !data.account) {
-          return {ok: false, error: data.error || 'Login failed.'};
-        }
-        setState((prev) => ({
-          ...prev,
-          authToken: data.token!,
-          currentUser: data.account!,
-        }));
-        await refreshState(data.token);
-        return {ok: true, account: data.account};
-      } catch (err) {
-        return {
-          ok: false,
-          error: err instanceof Error ? err.message : 'Network error during login.',
-        };
+      const res = await loveCourtApi.login(email, password);
+      if (!res.ok || !res.data?.token || !res.data?.account) {
+        return {ok: false, error: res.error || 'Login failed.'};
       }
+      setState((prev) => ({
+        ...prev,
+        authToken: res.data!.token,
+        currentUser: res.data!.account,
+      }));
+      await refreshState(res.data.token);
+      return {ok: true, account: res.data.account};
     },
     [refreshState]
   );
@@ -392,33 +384,17 @@ export function useLoveCourtStore() {
       hourlyRatePhp?: number;
       specialties?: string[];
     }): Promise<{ok: boolean; error?: string; account?: AuthAccount}> => {
-      try {
-        const res = await fetch('/api/auth/register', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify(input),
-        });
-        const data = (await res.json()) as {
-          token?: string;
-          account?: AuthAccount;
-          error?: string;
-        };
-        if (!res.ok || !data.token || !data.account) {
-          return {ok: false, error: data.error || 'Registration failed.'};
-        }
-        setState((prev) => ({
-          ...prev,
-          authToken: data.token!,
-          currentUser: data.account!,
-        }));
-        await refreshState(data.token);
-        return {ok: true, account: data.account};
-      } catch (err) {
-        return {
-          ok: false,
-          error: err instanceof Error ? err.message : 'Network error during registration.',
-        };
+      const res = await loveCourtApi.register(input);
+      if (!res.ok || !res.data?.token || !res.data?.account) {
+        return {ok: false, error: res.error || 'Registration failed.'};
       }
+      setState((prev) => ({
+        ...prev,
+        authToken: res.data!.token,
+        currentUser: res.data!.account,
+      }));
+      await refreshState(res.data.token);
+      return {ok: true, account: res.data.account};
     },
     [refreshState]
   );
@@ -445,25 +421,13 @@ export function useLoveCourtStore() {
       updates: Partial<AuthAccount>
     ): Promise<{ok: boolean; error?: string; account?: AuthAccount}> => {
       if (!state.authToken) return {ok: false, error: 'Please log in first.'};
-      try {
-        const res = await fetch('/api/auth/profile', {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${state.authToken}`,
-          },
-          body: JSON.stringify(updates),
-        });
-        const data = (await res.json()) as {account?: AuthAccount; error?: string};
-        if (!res.ok || !data.account) {
-          return {ok: false, error: data.error || 'Profile update failed.'};
-        }
-        setState((prev) => ({...prev, currentUser: data.account!}));
-        await refreshState(state.authToken);
-        return {ok: true, account: data.account};
-      } catch (err) {
-        return {ok: false, error: err instanceof Error ? err.message : 'Update failed.'};
+      const res = await loveCourtApi.updateProfile(state.authToken, updates);
+      if (!res.ok || !res.data?.account) {
+        return {ok: false, error: res.error || 'Profile update failed.'};
       }
+      setState((prev) => ({...prev, currentUser: res.data!.account}));
+      await refreshState(state.authToken);
+      return {ok: true, account: res.data.account};
     },
     [state.authToken, refreshState]
   );
@@ -487,40 +451,63 @@ export function useLoveCourtStore() {
       openingHours: string;
     }): Promise<{ok: boolean; error?: string; court?: RegisteredCourt}> => {
       if (!state.authToken) return {ok: false, error: 'Please log in first.'};
-      try {
-        const res = await fetch('/api/courts/register', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${state.authToken}`,
-          },
-          body: JSON.stringify(input),
-        });
-        const data = (await res.json()) as {
-          court?: Record<string, unknown>;
-          account?: AuthAccount;
-          token?: string;
-          error?: string;
-        };
-        if (!res.ok || !data.court) {
-          return {ok: false, error: data.error || 'Court registration failed.'};
-        }
-        const mappedCourt = mapRegisteredCourtRow(data.court);
-        const nextToken = data.token ?? state.authToken;
-        setState((prev) => ({
-          ...prev,
-          authToken: nextToken,
-          currentUser: data.account ?? prev.currentUser,
-          registeredCourts: [mappedCourt, ...prev.registeredCourts],
-        }));
-        await refreshState(nextToken);
-        return {ok: true, court: mappedCourt};
-      } catch (err) {
-        return {
-          ok: false,
-          error: err instanceof Error ? err.message : 'Court registration failed.',
-        };
+      const res = await loveCourtApi.registerCourt(state.authToken, input);
+      if (!res.ok || !res.data?.court) {
+        return {ok: false, error: res.error || 'Court registration failed.'};
       }
+      const mappedCourt = mapRegisteredCourtRow(res.data.court);
+      const nextToken = res.data.token ?? state.authToken;
+      setState((prev) => ({
+        ...prev,
+        authToken: nextToken,
+        currentUser: res.data?.account ?? prev.currentUser,
+        registeredCourts: [mappedCourt, ...prev.registeredCourts],
+      }));
+      await refreshState(nextToken);
+      return {ok: true, court: mappedCourt};
+    },
+    [state.authToken, refreshState]
+  );
+
+  const updateCourt = useCallback(
+    async (
+      courtId: string,
+      updates: {
+        hourlyRatePhp?: number;
+        courtCount?: number;
+        phone?: string;
+        openingHours?: string;
+        surfaceType?: 'Hard Court' | 'Shell / Clay' | 'Indoor Hard';
+      }
+    ): Promise<{ok: boolean; error?: string; court?: RegisteredCourt}> => {
+      if (!state.authToken) return {ok: false, error: 'Please log in first.'};
+      const res = await loveCourtApi.updateCourt(state.authToken, courtId, updates);
+      if (!res.ok || !res.data?.court) {
+        return {ok: false, error: res.error || 'Could not update court.'};
+      }
+      const mapped = mapRegisteredCourtRow(res.data.court);
+      setState((prev) => ({
+        ...prev,
+        registeredCourts: prev.registeredCourts.map((c) => (c.id === courtId ? mapped : c)),
+      }));
+      return {ok: true, court: mapped};
+    },
+    [state.authToken]
+  );
+
+  const deleteCourt = useCallback(
+    async (courtId: string): Promise<{ok: boolean; error?: string}> => {
+      if (!state.authToken) return {ok: false, error: 'Please log in first.'};
+      const res = await loveCourtApi.deleteCourt(state.authToken, courtId);
+      if (!res.ok) {
+        return {ok: false, error: res.error || 'Could not remove court.'};
+      }
+      setState((prev) => ({
+        ...prev,
+        registeredCourts: prev.registeredCourts.filter((c) => c.id !== courtId),
+      }));
+      await refreshState(state.authToken);
+      return {ok: true};
     },
     [state.authToken, refreshState]
   );
@@ -584,31 +571,13 @@ export function useLoveCourtStore() {
       if (!state.authToken) {
         return {ok: false, error: 'Please log in to request a court booking.'};
       }
-      try {
-        const res = await fetch('/api/bookings', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${state.authToken}`,
-          },
-          body: JSON.stringify(input),
-        });
-        const data = (await res.json()) as {
-          booking?: Record<string, unknown>;
-          error?: string;
-        };
-        if (!res.ok || !data.booking) {
-          return {ok: false, error: data.error || 'Booking request failed.'};
-        }
-        const mapped = mapBookingRow(data.booking);
-        await refreshState(state.authToken);
-        return {ok: true, booking: mapped};
-      } catch (err) {
-        return {
-          ok: false,
-          error: err instanceof Error ? err.message : 'Failed to submit booking request.',
-        };
+      const res = await loveCourtApi.createBooking(state.authToken, input);
+      if (!res.ok || !res.data?.booking) {
+        return {ok: false, error: res.error || 'Booking request failed.'};
       }
+      const mapped = mapBookingRow(res.data.booking);
+      await refreshState(state.authToken);
+      return {ok: true, booking: mapped};
     },
     [state.authToken, refreshState]
   );
@@ -620,24 +589,12 @@ export function useLoveCourtStore() {
       note?: string
     ): Promise<{ok: boolean; error?: string}> => {
       if (!state.authToken) return {ok: false, error: 'Authentication required.'};
-      try {
-        const res = await fetch(`/api/bookings/${encodeURIComponent(bookingId)}/decision`, {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${state.authToken}`,
-          },
-          body: JSON.stringify({decision, note}),
-        });
-        const data = (await res.json()) as {error?: string};
-        if (!res.ok) {
-          return {ok: false, error: data.error || 'Failed to update booking.'};
-        }
-        await refreshState(state.authToken);
-        return {ok: true};
-      } catch (err) {
-        return {ok: false, error: err instanceof Error ? err.message : 'Update failed.'};
+      const res = await loveCourtApi.decideBooking(state.authToken, bookingId, decision, note);
+      if (!res.ok) {
+        return {ok: false, error: res.error || 'Failed to update booking.'};
       }
+      await refreshState(state.authToken);
+      return {ok: true};
     },
     [state.authToken, refreshState]
   );
@@ -656,31 +613,13 @@ export function useLoveCourtStore() {
       if (!state.authToken) {
         return {ok: false, error: 'Please log in to request a coaching session.'};
       }
-      try {
-        const res = await fetch('/api/coaching-sessions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${state.authToken}`,
-          },
-          body: JSON.stringify(input),
-        });
-        const data = (await res.json()) as {
-          session?: Record<string, unknown>;
-          error?: string;
-        };
-        if (!res.ok || !data.session) {
-          return {ok: false, error: data.error || 'Coaching request failed.'};
-        }
-        const mapped = mapCoachingRow(data.session);
-        await refreshState(state.authToken);
-        return {ok: true, session: mapped};
-      } catch (err) {
-        return {
-          ok: false,
-          error: err instanceof Error ? err.message : 'Coaching request failed.',
-        };
+      const res = await loveCourtApi.bookCoachingSession(state.authToken, input);
+      if (!res.ok || !res.data?.session) {
+        return {ok: false, error: res.error || 'Coaching request failed.'};
       }
+      const mapped = mapCoachingRow(res.data.session);
+      await refreshState(state.authToken);
+      return {ok: true, session: mapped};
     },
     [state.authToken, refreshState]
   );
@@ -692,25 +631,15 @@ export function useLoveCourtStore() {
       note?: string
     ): Promise<{ok: boolean; error?: string}> => {
       if (!state.authToken) return {ok: false, error: 'Authentication required.'};
-      try {
-        const res = await fetch(
-          `/api/coaching-sessions/${encodeURIComponent(sessionId)}/decision`,
-          {
-            method: 'PATCH',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${state.authToken}`,
-            },
-            body: JSON.stringify({decision, note}),
-          }
-        );
-        const data = (await res.json()) as {error?: string};
-        if (!res.ok) return {ok: false, error: data.error || 'Failed to update session.'};
-        await refreshState(state.authToken);
-        return {ok: true};
-      } catch (err) {
-        return {ok: false, error: err instanceof Error ? err.message : 'Update failed.'};
-      }
+      const res = await loveCourtApi.decideCoachingSession(
+        state.authToken,
+        sessionId,
+        decision,
+        note
+      );
+      if (!res.ok) return {ok: false, error: res.error || 'Failed to update session.'};
+      await refreshState(state.authToken);
+      return {ok: true};
     },
     [state.authToken, refreshState]
   );
@@ -724,22 +653,10 @@ export function useLoveCourtStore() {
       reason?: string;
     }): Promise<{ok: boolean; error?: string}> => {
       if (!state.authToken) return {ok: false, error: 'Authentication required.'};
-      try {
-        const res = await fetch('/api/calendar/block', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${state.authToken}`,
-          },
-          body: JSON.stringify(input),
-        });
-        const data = (await res.json()) as {error?: string};
-        if (!res.ok) return {ok: false, error: data.error || 'Could not block slot.'};
-        await refreshState(state.authToken);
-        return {ok: true};
-      } catch (err) {
-        return {ok: false, error: err instanceof Error ? err.message : 'Block failed.'};
-      }
+      const res = await loveCourtApi.blockCalendarSlot(state.authToken, input);
+      if (!res.ok) return {ok: false, error: res.error || 'Could not block slot.'};
+      await refreshState(state.authToken);
+      return {ok: true};
     },
     [state.authToken, refreshState]
   );
@@ -747,18 +664,10 @@ export function useLoveCourtStore() {
   const unblockCalendarSlot = useCallback(
     async (blockId: string): Promise<{ok: boolean; error?: string}> => {
       if (!state.authToken) return {ok: false, error: 'Authentication required.'};
-      try {
-        const res = await fetch(`/api/calendar/block/${encodeURIComponent(blockId)}`, {
-          method: 'DELETE',
-          headers: {Authorization: `Bearer ${state.authToken}`},
-        });
-        const data = (await res.json()) as {error?: string};
-        if (!res.ok) return {ok: false, error: data.error || 'Could not unblock slot.'};
-        await refreshState(state.authToken);
-        return {ok: true};
-      } catch (err) {
-        return {ok: false, error: err instanceof Error ? err.message : 'Unblock failed.'};
-      }
+      const res = await loveCourtApi.unblockCalendarSlot(state.authToken, blockId);
+      if (!res.ok) return {ok: false, error: res.error || 'Could not unblock slot.'};
+      await refreshState(state.authToken);
+      return {ok: true};
     },
     [state.authToken, refreshState]
   );
@@ -773,31 +682,16 @@ export function useLoveCourtStore() {
       body: string;
     }): Promise<{ok: boolean; message?: DirectMessage; error?: string}> => {
       if (!state.authToken) return {ok: false, error: 'Please log in to send messages.'};
-      try {
-        const res = await fetch('/api/messages', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${state.authToken}`,
-          },
-          body: JSON.stringify(input),
-        });
-        const data = (await res.json()) as {
-          message?: Record<string, unknown>;
-          error?: string;
-        };
-        if (!res.ok || !data.message) {
-          return {ok: false, error: data.error || 'Failed to send message.'};
-        }
-        const mapped = mapMessageRow(data.message);
-        setState((prev) => ({
-          ...prev,
-          messages: [...prev.messages, mapped],
-        }));
-        return {ok: true, message: mapped};
-      } catch (err) {
-        return {ok: false, error: err instanceof Error ? err.message : 'Send failed.'};
+      const res = await loveCourtApi.sendMessage(state.authToken, input);
+      if (!res.ok || !res.data?.message) {
+        return {ok: false, error: res.error || 'Failed to send message.'};
       }
+      const mapped = mapMessageRow(res.data.message);
+      setState((prev) => ({
+        ...prev,
+        messages: [...prev.messages, mapped],
+      }));
+      return {ok: true, message: mapped};
     },
     [state.authToken]
   );
@@ -826,14 +720,7 @@ export function useLoveCourtStore() {
       }));
 
       if (state.authToken) {
-        void fetch('/api/swipes', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${state.authToken}`,
-          },
-          body: JSON.stringify({playerId, direction, isMatch}),
-        });
+        void loveCourtApi.recordSwipe(state.authToken, playerId, direction, isMatch);
       }
 
       return {isMatch, player: target};
@@ -848,35 +735,37 @@ export function useLoveCourtStore() {
       swipedRightIds: [],
     }));
     if (state.authToken) {
-      void fetch('/api/swipes/reset', {
-        method: 'POST',
-        headers: {Authorization: `Bearer ${state.authToken}`},
-      });
+      void loveCourtApi.resetSwipes(state.authToken);
     }
   }, [state.authToken]);
 
   const toggleFriend = useCallback(
-    (playerId: string) => {
+    async (playerId: string): Promise<{ok: boolean; error?: string}> => {
+      if (!state.authToken) {
+        return {ok: false, error: 'Please log in to add friends.'};
+      }
       setState((prev) => {
         if (prev.friendIds.includes(playerId)) return prev;
         return {...prev, friendIds: [...prev.friendIds, playerId]};
       });
-      if (state.authToken) {
-        void fetch('/api/friends', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${state.authToken}`,
-          },
-          body: JSON.stringify({playerId}),
-        });
+      const res = await loveCourtApi.addFriend(state.authToken, playerId);
+      if (!res.ok) {
+        return {ok: false, error: res.error || 'Could not add friend.'};
       }
+      return {ok: true};
     },
     [state.authToken]
   );
 
   const giveKudos = useCallback(
-    (playerId: string, badge: KudosBadge) => {
+    async (playerId: string, badge: KudosBadge): Promise<{ok: boolean; error?: string}> => {
+      if (!state.authToken) {
+        return {ok: false, error: 'Please log in to send kudos.'};
+      }
+      const res = await loveCourtApi.giveKudos(state.authToken, playerId, badge);
+      if (!res.ok) {
+        return {ok: false, error: res.error || 'Could not award kudos.'};
+      }
       setState((prev) => ({
         ...prev,
         players: prev.players.map((p) =>
@@ -890,22 +779,13 @@ export function useLoveCourtStore() {
             : p
         ),
       }));
-      if (state.authToken) {
-        void fetch('/api/kudos', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${state.authToken}`,
-          },
-          body: JSON.stringify({playerId, badge}),
-        });
-      }
+      return {ok: true};
     },
     [state.authToken]
   );
 
   const sendPlayRequest = useCallback(
-    (input: {
+    async (input: {
       playerId: string;
       playerName: string;
       playerMunicipality: string;
@@ -913,114 +793,109 @@ export function useLoveCourtStore() {
       date: string;
       timeSlot: string;
       message: string;
-    }) => {
-      const request: PlayRequest = {
-        id: `pr-${Date.now()}`,
-        ...input,
-        direction: 'sent',
-        status: 'pending',
-        createdAt: 'Just now',
-      };
+    }): Promise<{ok: boolean; error?: string}> => {
+      if (!state.authToken) {
+        return {ok: false, error: 'Please log in to send play requests.'};
+      }
+      const res = await loveCourtApi.sendPlayRequest(state.authToken, input);
+      if (!res.ok || !res.data?.playRequest) {
+        return {ok: false, error: res.error || 'Could not send play request.'};
+      }
+      const mapped = mapPlayRequestRow(res.data.playRequest);
       setState((prev) => ({
         ...prev,
-        playRequests: [request, ...prev.playRequests],
+        playRequests: [mapped, ...prev.playRequests],
       }));
-      if (state.authToken) {
-        void fetch('/api/play-requests', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${state.authToken}`,
-          },
-          body: JSON.stringify(input),
-        });
-      }
+      return {ok: true};
     },
     [state.authToken]
   );
 
   const respondToPlayRequest = useCallback(
-    (requestId: string, status: 'accepted' | 'declined') => {
+    async (
+      requestId: string,
+      status: 'accepted' | 'declined'
+    ): Promise<{ok: boolean; error?: string}> => {
+      if (!state.authToken) {
+        return {ok: false, error: 'Please log in to respond to play requests.'};
+      }
+      const res = await loveCourtApi.respondPlayRequest(state.authToken, requestId, status);
+      if (!res.ok) {
+        return {ok: false, error: res.error || 'Could not update play request.'};
+      }
       setState((prev) => ({
         ...prev,
         playRequests: prev.playRequests.map((r) =>
           r.id === requestId ? {...r, status} : r
         ),
       }));
-      if (state.authToken) {
-        void fetch(`/api/play-requests/${encodeURIComponent(requestId)}`, {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${state.authToken}`,
-          },
-          body: JSON.stringify({status}),
-        });
-      }
+      return {ok: true};
     },
     [state.authToken]
   );
 
   const shareGame = useCallback(
-    (input: {
+    async (input: {
       courtName: string;
       municipality: string;
       gameType: 'Completed Match' | 'Open Rally Invite';
       scoreOrTime: string;
       caption: string;
-    }) => {
-      const newPost: SharedGame = {
-        id: `sg-${Date.now()}`,
-        authorId: state.currentUser?.id ?? 'me',
-        authorName: state.currentUser?.fullName ?? 'Cebu Player',
-        authorNtrp: state.currentUser?.ntrp ?? 3.5,
-        ...input,
-        kudosCount: 1,
-        joinedByMe: true,
-        kudosGivenByMe: false,
-        createdAt: 'Just now',
-      };
+    }): Promise<{ok: boolean; error?: string}> => {
+      if (!state.authToken) {
+        return {ok: false, error: 'Please log in to share a game.'};
+      }
+      const res = await loveCourtApi.shareGame(state.authToken, input);
+      if (!res.ok || !res.data?.sharedGame) {
+        return {ok: false, error: res.error || 'Could not publish shared game.'};
+      }
+      const mapped = mapSharedGameRow(res.data.sharedGame);
       setState((prev) => ({
         ...prev,
-        sharedGames: [newPost, ...prev.sharedGames],
+        sharedGames: [mapped, ...prev.sharedGames],
       }));
-      if (state.authToken) {
-        void fetch('/api/shared-games', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${state.authToken}`,
-          },
-          body: JSON.stringify(input),
-        });
-      }
+      return {ok: true};
     },
-    [state.authToken, state.currentUser]
+    [state.authToken]
   );
 
-  const toggleJoinSharedGame = useCallback((gameId: string) => {
-    setState((prev) => ({
-      ...prev,
-      sharedGames: prev.sharedGames.map((g) =>
-        g.id === gameId ? {...g, joinedByMe: !g.joinedByMe} : g
-      ),
-    }));
-  }, []);
+  const toggleJoinSharedGame = useCallback(
+    async (gameId: string): Promise<{ok: boolean; error?: string}> => {
+      if (!state.authToken) {
+        return {ok: false, error: 'Please log in to join open games.'};
+      }
+      const res = await loveCourtApi.toggleJoinSharedGame(state.authToken, gameId);
+      if (!res.ok || !res.data?.sharedGame) {
+        return {ok: false, error: res.error || 'Could not update game participation.'};
+      }
+      const mapped = mapSharedGameRow(res.data.sharedGame);
+      setState((prev) => ({
+        ...prev,
+        sharedGames: prev.sharedGames.map((g) => (g.id === gameId ? mapped : g)),
+      }));
+      return {ok: true};
+    },
+    [state.authToken]
+  );
 
-  const toggleKudosSharedGame = useCallback((gameId: string) => {
-    setState((prev) => ({
-      ...prev,
-      sharedGames: prev.sharedGames.map((g) => {
-        if (g.id !== gameId) return g;
-        const nextGiven = !g.kudosGivenByMe;
-        return {
-          ...g,
-          kudosGivenByMe: nextGiven,
-          kudosCount: nextGiven ? g.kudosCount + 1 : Math.max(0, g.kudosCount - 1),
-        };
-      }),
-    }));
-  }, []);
+  const toggleKudosSharedGame = useCallback(
+    async (gameId: string): Promise<{ok: boolean; error?: string}> => {
+      if (!state.authToken) {
+        return {ok: false, error: 'Please log in to give game kudos.'};
+      }
+      const res = await loveCourtApi.toggleKudosSharedGame(state.authToken, gameId);
+      if (!res.ok || !res.data?.sharedGame) {
+        return {ok: false, error: res.error || 'Could not update game kudos.'};
+      }
+      const mapped = mapSharedGameRow(res.data.sharedGame);
+      setState((prev) => ({
+        ...prev,
+        sharedGames: prev.sharedGames.map((g) => (g.id === gameId ? mapped : g)),
+      }));
+      return {ok: true};
+    },
+    [state.authToken]
+  );
 
   return {
     ...state,
@@ -1030,6 +905,8 @@ export function useLoveCourtStore() {
     logout,
     updateProfile,
     registerCourt,
+    updateCourt,
+    deleteCourt,
     isCourtSlotUnavailable,
     isCoachSlotUnavailable,
     createBooking,

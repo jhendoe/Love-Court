@@ -788,6 +788,76 @@ async function startServer() {
     }
   });
 
+  app.patch('/api/courts/:id', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const userId = req.auth!.sub;
+      const courtId = req.params.id;
+      const existing = await pool.query(
+        'select * from public.lc_registered_courts where id = $1 and owner_account_id = $2',
+        [courtId, userId]
+      );
+      if (existing.rows.length === 0) {
+        res.status(404).json({error: 'Registered court not found or access denied.'});
+        return;
+      }
+      const cur = existing.rows[0];
+      const {hourlyRatePhp, courtCount, phone, openingHours, surfaceType} = req.body as Record<
+        string,
+        unknown
+      >;
+      const nextRate =
+        hourlyRatePhp !== undefined
+          ? Math.max(100, Number(hourlyRatePhp) || Number(cur.hourly_rate_php))
+          : Number(cur.hourly_rate_php);
+      const nextCount =
+        courtCount !== undefined
+          ? Math.max(1, Math.min(20, Number(courtCount) || Number(cur.court_count)))
+          : Number(cur.court_count);
+      const nextPhone =
+        typeof phone === 'string' && phone.trim() ? phone.trim() : String(cur.phone);
+      const nextHours =
+        typeof openingHours === 'string' && openingHours.trim()
+          ? openingHours.trim()
+          : String(cur.opening_hours);
+      const nextSurface =
+        surfaceType === 'Hard Court' ||
+        surfaceType === 'Shell / Clay' ||
+        surfaceType === 'Indoor Hard'
+          ? surfaceType
+          : String(cur.surface_type);
+
+      const updated = await pool.query(
+        `update public.lc_registered_courts
+         set hourly_rate_php = $1, court_count = $2, phone = $3, opening_hours = $4, surface_type = $5
+         where id = $6 and owner_account_id = $7 returning *`,
+        [nextRate, nextCount, nextPhone, nextHours, nextSurface, courtId, userId]
+      );
+      res.json({court: updated.rows[0]});
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to update court.',
+      });
+    }
+  });
+
+  app.delete('/api/courts/:id', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const result = await pool.query(
+        'delete from public.lc_registered_courts where id = $1 and owner_account_id = $2 returning id',
+        [req.params.id, req.auth!.sub]
+      );
+      if (result.rows.length === 0) {
+        res.status(404).json({error: 'Court not found or access denied.'});
+        return;
+      }
+      res.json({ok: true});
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to delete court.',
+      });
+    }
+  });
+
   // --- Create Pending Booking Request (Prevents Double-Booking) ---
   app.post('/api/bookings', requireAuth, async (req: AuthedRequest, res) => {
     try {
@@ -1348,6 +1418,21 @@ async function startServer() {
       const userId = req.auth!.sub;
       const {playerId, playerName, playerMunicipality, courtName, date, timeSlot, message} =
         req.body as Record<string, unknown>;
+      if (
+        typeof playerId !== 'string' ||
+        !playerId.trim() ||
+        typeof playerName !== 'string' ||
+        !playerName.trim() ||
+        typeof courtName !== 'string' ||
+        !courtName.trim() ||
+        typeof date !== 'string' ||
+        !date.trim() ||
+        typeof timeSlot !== 'string' ||
+        !timeSlot.trim()
+      ) {
+        res.status(400).json({error: 'Player, court, date, and time slot are required.'});
+        return;
+      }
       const id = `pr-${Date.now()}`;
       const inserted = await pool.query(
         `insert into public.lc_play_requests (
@@ -1357,13 +1442,15 @@ async function startServer() {
         [
           id,
           userId,
-          String(playerId),
-          String(playerName),
-          String(playerMunicipality),
-          String(courtName),
-          String(date),
-          String(timeSlot),
-          String(message || ''),
+          playerId.trim(),
+          playerName.trim(),
+          typeof playerMunicipality === 'string' && playerMunicipality.trim()
+            ? playerMunicipality.trim()
+            : 'Cebu',
+          courtName.trim(),
+          date.trim(),
+          timeSlot.trim(),
+          typeof message === 'string' ? message.trim() : '',
         ]
       );
       res.status(201).json({playRequest: inserted.rows[0]});
@@ -1396,6 +1483,19 @@ async function startServer() {
         string,
         unknown
       >;
+      if (
+        typeof courtName !== 'string' ||
+        !courtName.trim() ||
+        typeof municipality !== 'string' ||
+        !municipality.trim() ||
+        typeof scoreOrTime !== 'string' ||
+        !scoreOrTime.trim() ||
+        typeof caption !== 'string' ||
+        !caption.trim()
+      ) {
+        res.status(400).json({error: 'Court name, municipality, score/time, and notes are required.'});
+        return;
+      }
       const accRes = await pool.query(
         'select full_name, ntrp from public.lc_accounts where id = $1',
         [userId]
@@ -1414,11 +1514,11 @@ async function startServer() {
           userId,
           authorName,
           authorNtrp,
-          String(courtName),
-          String(municipality),
+          courtName.trim(),
+          municipality.trim(),
           gameType === 'Open Rally Invite' ? 'Open Rally Invite' : 'Completed Match',
-          String(scoreOrTime),
-          String(caption),
+          scoreOrTime.trim(),
+          caption.trim(),
         ]
       );
       res.status(201).json({sharedGame: inserted.rows[0]});
@@ -1427,7 +1527,49 @@ async function startServer() {
     }
   });
 
-  // --- Vite Dev Middleware or Static Production Build ---
+  app.post('/api/shared-games/:id/join', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const updated = await pool.query(
+        `update public.lc_shared_games
+         set joined_by_me = not joined_by_me
+         where id = $1 returning *`,
+        [req.params.id]
+      );
+      if (updated.rows.length === 0) {
+        res.status(404).json({error: 'Shared game not found.'});
+        return;
+      }
+      res.json({sharedGame: updated.rows[0]});
+    } catch (err) {
+      res.status(500).json({error: err instanceof Error ? err.message : 'Could not join game.'});
+    }
+  });
+
+  app.post('/api/shared-games/:id/kudos', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const updated = await pool.query(
+        `update public.lc_shared_games
+         set kudos_given_by_me = not kudos_given_by_me,
+             kudos_count = case when kudos_given_by_me then greatest(0, kudos_count - 1) else kudos_count + 1 end
+         where id = $1 returning *`,
+        [req.params.id]
+      );
+      if (updated.rows.length === 0) {
+        res.status(404).json({error: 'Shared game not found.'});
+        return;
+      }
+      res.json({sharedGame: updated.rows[0]});
+    } catch (err) {
+      res.status(500).json({error: err instanceof Error ? err.message : 'Could not update kudos.'});
+    }
+  });
+
+  // Catch unknown API routes as JSON 404 before SPA fallback
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({error: 'API endpoint not found.'});
+  });
+
+  // --- Vite Dev Middleware or Static Production Build with SPA Fallback Routing ---
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
     const vite = await createViteServer({

@@ -3,13 +3,16 @@ import {
   Calendar,
   Check,
   Clock,
+  Loader2,
   MapPin,
   MessageSquare,
+  Pencil,
   ShieldCheck,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
-import {useState} from 'react';
+import {FormEvent, useState} from 'react';
 import {
   AuthAccount,
   CoachingSession,
@@ -39,7 +42,21 @@ interface MyHubViewProps {
     decision: 'confirmed' | 'rejected' | 'cancelled',
     note?: string
   ) => Promise<{ok: boolean; error?: string}>;
-  onRespondPlayRequest: (requestId: string, status: 'accepted' | 'declined') => void;
+  onRespondPlayRequest: (
+    requestId: string,
+    status: 'accepted' | 'declined'
+  ) => Promise<{ok: boolean; error?: string}> | void;
+  onUpdateCourt?: (
+    courtId: string,
+    updates: {
+      hourlyRatePhp?: number;
+      courtCount?: number;
+      phone?: string;
+      openingHours?: string;
+      surfaceType?: RegisteredCourt['surfaceType'];
+    }
+  ) => Promise<{ok: boolean; error?: string}>;
+  onDeleteCourt?: (courtId: string) => Promise<{ok: boolean; error?: string}>;
   onGoToCourts: () => void;
   onGoToCalendar: () => void;
   onGoToMessages: () => void;
@@ -58,13 +75,30 @@ export function MyHubView({
   onDecideBooking,
   onDecideCoachingSession,
   onRespondPlayRequest,
+  onUpdateCourt,
+  onDeleteCourt,
   onGoToCourts,
   onGoToCalendar,
   onGoToMessages,
   onGoToRegisterCourt,
 }: MyHubViewProps) {
   const [adminNotes, setAdminNotes] = useState<Record<string, string>>({});
-  const [decisionFeedback, setDecisionFeedback] = useState<string | null>(null);
+  const [decisionFeedback, setDecisionFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [busyDecisionId, setBusyDecisionId] = useState<string | null>(null);
+
+  // Inline court edit / delete state
+  const [editingCourtId, setEditingCourtId] = useState<string | null>(null);
+  const [confirmDeleteCourtId, setConfirmDeleteCourtId] = useState<string | null>(null);
+  const [editRate, setEditRate] = useState('450');
+  const [editCourtCount, setEditCourtCount] = useState('2');
+  const [editPhone, setEditPhone] = useState('');
+  const [editOpeningHours, setEditOpeningHours] = useState('');
+  const [editSurfaceType, setEditSurfaceType] =
+    useState<RegisteredCourt['surfaceType']>('Hard Court');
+  const [isSavingCourt, setIsSavingCourt] = useState(false);
 
   const connectedPlayers = players.filter(
     (p) => friendIds.includes(p.id) || matchedIds.includes(p.id)
@@ -85,7 +119,12 @@ export function MyHubView({
 
   // Personal bookings made by the user
   const myBookings = currentUser
-    ? bookings.filter((b) => b.userAccountId === currentUser.id || !b.courtOwnerId || b.courtOwnerId !== currentUser.id)
+    ? bookings.filter(
+        (b) =>
+          b.userAccountId === currentUser.id ||
+          !b.courtOwnerId ||
+          b.courtOwnerId !== currentUser.id
+      )
     : bookings;
 
   // Incoming coaching requests for coaches
@@ -102,18 +141,25 @@ export function MyHubView({
     decision: 'confirmed' | 'rejected' | 'cancelled'
   ) => {
     setDecisionFeedback(null);
+    setBusyDecisionId(bookingId);
     const res = await onDecideBooking(bookingId, decision, adminNotes[bookingId]);
+    setBusyDecisionId(null);
     if (!res.ok) {
-      setDecisionFeedback(res.error || 'Could not update booking request.');
+      setDecisionFeedback({
+        type: 'error',
+        message: res.error || 'Could not update booking request.',
+      });
       return;
     }
-    setDecisionFeedback(
-      decision === 'confirmed'
-        ? 'Booking confirmed and confirmation message sent to player.'
-        : decision === 'rejected'
-          ? 'Booking rejected and notification message sent to player.'
-          : 'Booking cancelled.'
-    );
+    setDecisionFeedback({
+      type: 'success',
+      message:
+        decision === 'confirmed'
+          ? 'Booking confirmed and confirmation message sent to player.'
+          : decision === 'rejected'
+            ? 'Booking rejected and notification message sent to player.'
+            : 'Booking cancelled.',
+    });
   };
 
   const handleCoachingDecision = async (
@@ -121,16 +167,77 @@ export function MyHubView({
     decision: 'confirmed' | 'rejected' | 'cancelled'
   ) => {
     setDecisionFeedback(null);
+    setBusyDecisionId(sessionId);
     const res = await onDecideCoachingSession(sessionId, decision, adminNotes[sessionId]);
+    setBusyDecisionId(null);
     if (!res.ok) {
-      setDecisionFeedback(res.error || 'Could not update coaching request.');
+      setDecisionFeedback({
+        type: 'error',
+        message: res.error || 'Could not update coaching request.',
+      });
       return;
     }
-    setDecisionFeedback(
-      decision === 'confirmed'
-        ? 'Coaching session confirmed and student messaged.'
-        : 'Coaching request updated.'
-    );
+    setDecisionFeedback({
+      type: 'success',
+      message:
+        decision === 'confirmed'
+          ? 'Coaching session confirmed and student messaged.'
+          : 'Coaching request updated.',
+    });
+  };
+
+  const startEditCourt = (court: RegisteredCourt) => {
+    setConfirmDeleteCourtId(null);
+    setEditingCourtId(court.id);
+    setEditRate(String(court.hourlyRatePhp));
+    setEditCourtCount(String(court.courtCount));
+    setEditPhone(court.phone);
+    setEditOpeningHours(court.openingHours);
+    setEditSurfaceType(court.surfaceType);
+    setDecisionFeedback(null);
+  };
+
+  const handleSaveCourtEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingCourtId || !onUpdateCourt) return;
+    const rateNum = Number(editRate);
+    const countNum = Number(editCourtCount);
+    if (!Number.isFinite(rateNum) || rateNum < 100) {
+      setDecisionFeedback({type: 'error', message: 'Hourly rate must be at least ₱100.'});
+      return;
+    }
+    if (!Number.isFinite(countNum) || countNum < 1 || countNum > 20) {
+      setDecisionFeedback({type: 'error', message: 'Court count must be between 1 and 20.'});
+      return;
+    }
+    setIsSavingCourt(true);
+    const res = await onUpdateCourt(editingCourtId, {
+      hourlyRatePhp: rateNum,
+      courtCount: countNum,
+      phone: editPhone.trim(),
+      openingHours: editOpeningHours.trim(),
+      surfaceType: editSurfaceType,
+    });
+    setIsSavingCourt(false);
+    if (!res.ok) {
+      setDecisionFeedback({type: 'error', message: res.error || 'Could not update court.'});
+      return;
+    }
+    setEditingCourtId(null);
+    setDecisionFeedback({type: 'success', message: 'Court listing updated.'});
+  };
+
+  const handleConfirmDeleteCourt = async (courtId: string) => {
+    if (!onDeleteCourt) return;
+    setIsSavingCourt(true);
+    const res = await onDeleteCourt(courtId);
+    setIsSavingCourt(false);
+    setConfirmDeleteCourtId(null);
+    if (!res.ok) {
+      setDecisionFeedback({type: 'error', message: res.error || 'Could not remove court.'});
+      return;
+    }
+    setDecisionFeedback({type: 'success', message: 'Court listing removed.'});
   };
 
   const statusBadgeText = (status: CourtBooking['status']) => {
@@ -193,8 +300,14 @@ export function MyHubView({
       </div>
 
       {decisionFeedback && (
-        <div className="bg-[#1B5E3F]/10 border border-[#1B5E3F]/30 rounded-xl px-4 py-3 text-xs font-semibold text-[#14261C]">
-          {decisionFeedback}
+        <div
+          className={`rounded-xl px-4 py-3 text-xs font-semibold border ${
+            decisionFeedback.type === 'error'
+              ? 'bg-red-50 border-red-200 text-red-700'
+              : 'bg-[#1B5E3F]/10 border-[#1B5E3F]/30 text-[#14261C]'
+          }`}
+        >
+          {decisionFeedback.message}
         </div>
       )}
 
@@ -235,17 +348,175 @@ export function MyHubView({
               </button>
             </div>
           ) : (
-            <div className="flex flex-wrap gap-3 text-xs">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
               {myOwnedCourts.map((rc) => (
                 <div
                   key={rc.id}
-                  className="px-4 py-2.5 rounded-xl bg-[#FAF7F0] border border-[#E2DDD0]"
+                  className="p-4 rounded-xl bg-[#FAF7F0] border border-[#E2DDD0] space-y-3"
                 >
-                  <p className="font-bold text-[#14261C]">{rc.name}</p>
-                  <p className="text-[#4A5D52]">
-                    {rc.municipality} · {rc.courtCount} courts · ₱{rc.hourlyRatePhp}/hr · Ref:{' '}
-                    {rc.verificationRef}
-                  </p>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="font-bold text-sm text-[#14261C]">{rc.name}</p>
+                      <p className="text-[#4A5D52]">
+                        {rc.municipality} · {rc.surfaceType} · {rc.courtCount} courts · ₱
+                        {rc.hourlyRatePhp}/hr
+                      </p>
+                      <p className="text-[11px] text-[#4A5D52] font-mono mt-0.5">
+                        {rc.openingHours} · {rc.phone} · Ref: {rc.verificationRef}
+                      </p>
+                    </div>
+
+                    {(onUpdateCourt || onDeleteCourt) && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onUpdateCourt && (
+                          <button
+                            type="button"
+                            onClick={() => startEditCourt(rc)}
+                            aria-label={`Edit ${rc.name}`}
+                            className="p-1.5 rounded-lg border border-[#E2DDD0] bg-[#FFFFFF] hover:bg-[#F3EFE4] text-[#14261C] cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {onDeleteCourt && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCourtId(null);
+                              setConfirmDeleteCourtId(
+                                confirmDeleteCourtId === rc.id ? null : rc.id
+                              );
+                            }}
+                            aria-label={`Remove ${rc.name}`}
+                            className="p-1.5 rounded-lg border border-red-200 bg-[#FFFFFF] hover:bg-red-50 text-red-700 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {confirmDeleteCourtId === rc.id && (
+                    <div className="p-3 rounded-lg bg-red-50 border border-red-200 flex items-center justify-between gap-2">
+                      <span className="text-red-800 font-medium">
+                        Remove {rc.name} from directory?
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isSavingCourt}
+                          onClick={() => void handleConfirmDeleteCourt(rc.id)}
+                          className="px-2.5 py-1 rounded bg-red-700 text-white font-semibold cursor-pointer disabled:opacity-60"
+                        >
+                          {isSavingCourt ? 'Removing...' : 'Confirm'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteCourtId(null)}
+                          className="px-2.5 py-1 rounded border border-[#E2DDD0] bg-[#FFFFFF] text-[#14261C] font-semibold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {editingCourtId === rc.id && (
+                    <form
+                      onSubmit={handleSaveCourtEdit}
+                      className="p-3 rounded-lg bg-[#FFFFFF] border border-[#E2DDD0] space-y-2.5"
+                    >
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="block space-y-1">
+                          <span className="text-[11px] font-semibold text-[#4A5D52]">
+                            Rate (₱/hr)
+                          </span>
+                          <input
+                            type="number"
+                            min={100}
+                            required
+                            value={editRate}
+                            onChange={(e) => setEditRate(e.target.value)}
+                            className="w-full px-2.5 py-1.5 bg-[#FAF7F0] border border-[#E2DDD0] rounded-lg"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-[11px] font-semibold text-[#4A5D52]">
+                            Courts
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={20}
+                            required
+                            value={editCourtCount}
+                            onChange={(e) => setEditCourtCount(e.target.value)}
+                            className="w-full px-2.5 py-1.5 bg-[#FAF7F0] border border-[#E2DDD0] rounded-lg"
+                          />
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <label className="block space-y-1">
+                          <span className="text-[11px] font-semibold text-[#4A5D52]">
+                            Surface
+                          </span>
+                          <select
+                            value={editSurfaceType}
+                            onChange={(e) =>
+                              setEditSurfaceType(e.target.value as RegisteredCourt['surfaceType'])
+                            }
+                            className="w-full px-2.5 py-1.5 bg-[#FAF7F0] border border-[#E2DDD0] rounded-lg"
+                          >
+                            <option value="Hard Court">Hard Court</option>
+                            <option value="Shell / Clay">Shell / Clay</option>
+                            <option value="Indoor Hard">Indoor Hard</option>
+                          </select>
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-[11px] font-semibold text-[#4A5D52]">
+                            Contact Phone
+                          </span>
+                          <input
+                            type="text"
+                            required
+                            value={editPhone}
+                            onChange={(e) => setEditPhone(e.target.value)}
+                            className="w-full px-2.5 py-1.5 bg-[#FAF7F0] border border-[#E2DDD0] rounded-lg"
+                          />
+                        </label>
+                      </div>
+                      <label className="block space-y-1">
+                        <span className="text-[11px] font-semibold text-[#4A5D52]">
+                          Opening Hours
+                        </span>
+                        <input
+                          type="text"
+                          required
+                          value={editOpeningHours}
+                          onChange={(e) => setEditOpeningHours(e.target.value)}
+                          className="w-full px-2.5 py-1.5 bg-[#FAF7F0] border border-[#E2DDD0] rounded-lg"
+                        />
+                      </label>
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setEditingCourtId(null)}
+                          className="px-3 py-1.5 rounded-lg border border-[#E2DDD0] bg-[#FAF7F0] text-[#4A5D52] font-semibold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={isSavingCourt}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1B5E3F] text-[#FAF7F0] font-semibold cursor-pointer disabled:opacity-60"
+                        >
+                          {isSavingCourt && <Loader2 className="w-3 h-3 animate-spin" />}
+                          Save Changes
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </div>
               ))}
             </div>
@@ -292,16 +563,22 @@ export function MyHubView({
                         />
                         <button
                           type="button"
+                          disabled={busyDecisionId === bk.id}
                           onClick={() => void handleBookingDecision(bk.id, 'confirmed')}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1B5E3F] text-[#FAF7F0] text-xs font-semibold cursor-pointer"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1B5E3F] text-[#FAF7F0] text-xs font-semibold cursor-pointer disabled:opacity-60"
                         >
-                          <Check className="w-3.5 h-3.5" />
+                          {busyDecisionId === bk.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Check className="w-3.5 h-3.5" />
+                          )}
                           Accept
                         </button>
                         <button
                           type="button"
+                          disabled={busyDecisionId === bk.id}
                           onClick={() => void handleBookingDecision(bk.id, 'rejected')}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-200 bg-[#FFFFFF] text-red-700 text-xs font-semibold cursor-pointer"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-200 bg-[#FFFFFF] text-red-700 text-xs font-semibold cursor-pointer disabled:opacity-60"
                         >
                           <X className="w-3.5 h-3.5" />
                           Reject
@@ -371,16 +648,22 @@ export function MyHubView({
                       />
                       <button
                         type="button"
+                        disabled={busyDecisionId === cs.id}
                         onClick={() => void handleCoachingDecision(cs.id, 'confirmed')}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1B5E3F] text-[#FAF7F0] text-xs font-semibold cursor-pointer"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1B5E3F] text-[#FAF7F0] text-xs font-semibold cursor-pointer disabled:opacity-60"
                       >
-                        <Check className="w-3.5 h-3.5" />
+                        {busyDecisionId === cs.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Check className="w-3.5 h-3.5" />
+                        )}
                         Accept
                       </button>
                       <button
                         type="button"
+                        disabled={busyDecisionId === cs.id}
                         onClick={() => void handleCoachingDecision(cs.id, 'rejected')}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-200 bg-[#FFFFFF] text-red-700 text-xs font-semibold cursor-pointer"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-200 bg-[#FFFFFF] text-red-700 text-xs font-semibold cursor-pointer disabled:opacity-60"
                       >
                         <X className="w-3.5 h-3.5" />
                         Reject

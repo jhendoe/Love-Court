@@ -271,8 +271,11 @@ create table if not exists public.lc_messages (
 );
 
 create index if not exists idx_lc_messages_thread_key on public.lc_messages(thread_key, created_at);
+create index if not exists idx_lc_messages_participants on public.lc_messages(sender_id, recipient_id);
+create index if not exists idx_lc_bookings_court_date on public.lc_bookings(court_id, booking_date, time_slot);
+create index if not exists idx_lc_coaching_coach_date on public.lc_coaching_sessions(coach_id, session_date, time_slot);
 
--- Enable Row Level Security
+-- Enable Row Level Security across all tables
 alter table public.lc_accounts enable row level security;
 alter table public.lc_players enable row level security;
 alter table public.lc_coaches enable row level security;
@@ -287,11 +290,10 @@ alter table public.lc_kudos_logs enable row level security;
 alter table public.lc_shared_games enable row level security;
 alter table public.lc_messages enable row level security;
 
--- Policies (lc_accounts stays server-only via Express; public tables allow app queries)
+-- Public directory read-only policies (mutations & private tables enforced via authenticated Express API)
 drop policy if exists "lc_players_read" on public.lc_players;
 create policy "lc_players_read" on public.lc_players for select to anon, authenticated using (true);
 drop policy if exists "lc_players_update" on public.lc_players;
-create policy "lc_players_update" on public.lc_players for update to anon, authenticated using (true) with check (true);
 
 drop policy if exists "lc_coaches_read" on public.lc_coaches;
 create policy "lc_coaches_read" on public.lc_coaches for select to anon, authenticated using (true);
@@ -299,29 +301,19 @@ create policy "lc_coaches_read" on public.lc_coaches for select to anon, authent
 drop policy if exists "lc_registered_courts_read" on public.lc_registered_courts;
 create policy "lc_registered_courts_read" on public.lc_registered_courts for select to anon, authenticated using (true);
 
-drop policy if exists "lc_bookings_read" on public.lc_bookings;
-create policy "lc_bookings_read" on public.lc_bookings for select to anon, authenticated using (true);
-
 drop policy if exists "lc_blocked_slots_read" on public.lc_blocked_slots;
 create policy "lc_blocked_slots_read" on public.lc_blocked_slots for select to anon, authenticated using (true);
 
-drop policy if exists "lc_swipes_all" on public.lc_swipes;
-create policy "lc_swipes_all" on public.lc_swipes for all to anon, authenticated using (true) with check (true);
-
-drop policy if exists "lc_friendships_all" on public.lc_friendships;
-create policy "lc_friendships_all" on public.lc_friendships for all to anon, authenticated using (true) with check (true);
-
-drop policy if exists "lc_play_requests_all" on public.lc_play_requests;
-create policy "lc_play_requests_all" on public.lc_play_requests for all to anon, authenticated using (true) with check (true);
-
-drop policy if exists "lc_coaching_sessions_read" on public.lc_coaching_sessions;
-create policy "lc_coaching_sessions_read" on public.lc_coaching_sessions for select to anon, authenticated using (true);
-
-drop policy if exists "lc_kudos_logs_all" on public.lc_kudos_logs;
-create policy "lc_kudos_logs_all" on public.lc_kudos_logs for all to anon, authenticated using (true) with check (true);
-
+drop policy if exists "lc_shared_games_read" on public.lc_shared_games;
+create policy "lc_shared_games_read" on public.lc_shared_games for select to anon, authenticated using (true);
 drop policy if exists "lc_shared_games_all" on public.lc_shared_games;
-create policy "lc_shared_games_all" on public.lc_shared_games for all to anon, authenticated using (true) with check (true);
+
+drop policy if exists "lc_bookings_read" on public.lc_bookings;
+drop policy if exists "lc_swipes_all" on public.lc_swipes;
+drop policy if exists "lc_friendships_all" on public.lc_friendships;
+drop policy if exists "lc_play_requests_all" on public.lc_play_requests;
+drop policy if exists "lc_coaching_sessions_read" on public.lc_coaching_sessions;
+drop policy if exists "lc_kudos_logs_all" on public.lc_kudos_logs;
 
 -- Seed Cebu Players
 insert into public.lc_players (

@@ -2,6 +2,7 @@ import {
   Award,
   Check,
   Heart,
+  Loader2,
   MapPin,
   Search,
   Send,
@@ -14,6 +15,7 @@ import {
 import {FormEvent, useMemo, useState} from 'react';
 import {CEBU_REGION_LABELS, TIME_SLOTS} from '../data/cebuCommunityData';
 import {
+  AuthAccount,
   CebuRegion,
   KudosBadge,
   PlayerProfile,
@@ -22,11 +24,12 @@ import {
 import {AvatarMedia} from './AvatarMedia';
 
 interface PlayersAndGamesViewProps {
+  currentUser: AuthAccount | null;
   players: PlayerProfile[];
   friendIds: string[];
   sharedGames: SharedGame[];
-  onToggleFriend: (playerId: string) => void;
-  onGiveKudos: (playerId: string, badge: KudosBadge) => void;
+  onToggleFriend: (playerId: string) => Promise<{ok: boolean; error?: string}>;
+  onGiveKudos: (playerId: string, badge: KudosBadge) => Promise<{ok: boolean; error?: string}>;
   onSendPlayRequest: (input: {
     playerId: string;
     playerName: string;
@@ -35,16 +38,17 @@ interface PlayersAndGamesViewProps {
     date: string;
     timeSlot: string;
     message: string;
-  }) => void;
+  }) => Promise<{ok: boolean; error?: string}>;
   onShareGame: (input: {
     courtName: string;
     municipality: string;
     gameType: 'Completed Match' | 'Open Rally Invite';
     scoreOrTime: string;
     caption: string;
-  }) => void;
-  onToggleJoinSharedGame: (gameId: string) => void;
-  onToggleKudosSharedGame: (gameId: string) => void;
+  }) => Promise<{ok: boolean; error?: string}>;
+  onToggleJoinSharedGame: (gameId: string) => Promise<{ok: boolean; error?: string}>;
+  onToggleKudosSharedGame: (gameId: string) => Promise<{ok: boolean; error?: string}>;
+  onRequireLogin: (reason?: string) => void;
 }
 
 const KUDOS_OPTIONS: KudosBadge[] = [
@@ -55,6 +59,7 @@ const KUDOS_OPTIONS: KudosBadge[] = [
 ];
 
 export function PlayersAndGamesView({
+  currentUser,
   players,
   friendIds,
   sharedGames,
@@ -64,13 +69,19 @@ export function PlayersAndGamesView({
   onShareGame,
   onToggleJoinSharedGame,
   onToggleKudosSharedGame,
+  onRequireLogin,
 }: PlayersAndGamesViewProps) {
   const [activeTab, setActiveTab] = useState<'players' | 'rankings' | 'games'>('players');
   const [regionFilter, setRegionFilter] = useState<CebuRegion>('all');
   const [search, setSearch] = useState('');
+  const [actionNotice, setActionNotice] = useState<{
+    type: 'error' | 'success';
+    message: string;
+  } | null>(null);
 
   const [selectedPlayer, setSelectedPlayer] = useState<PlayerProfile | null>(null);
   const [kudosFeedback, setKudosFeedback] = useState<string | null>(null);
+  const [kudosError, setKudosError] = useState<string | null>(null);
   const [playCourt, setPlayCourt] = useState('');
   const [playDate, setPlayDate] = useState(() =>
     new Date(Date.now() + 86400000).toISOString().split('T')[0]
@@ -78,6 +89,9 @@ export function PlayersAndGamesView({
   const [playTime, setPlayTime] = useState(TIME_SLOTS[5]);
   const [playMessage, setPlayMessage] = useState('');
   const [playRequestSent, setPlayRequestSent] = useState(false);
+  const [playRequestError, setPlayRequestError] = useState<string | null>(null);
+  const [isSendingPlayRequest, setIsSendingPlayRequest] = useState(false);
+  const [busyPlayerId, setBusyPlayerId] = useState<string | null>(null);
 
   // Share game form state
   const [gameCourt, setGameCourt] = useState('Cebu City Hardcourt');
@@ -85,6 +99,9 @@ export function PlayersAndGamesView({
   const [gameType, setGameType] = useState<'Completed Match' | 'Open Rally Invite'>('Completed Match');
   const [gameScoreOrTime, setGameScoreOrTime] = useState('');
   const [gameCaption, setGameCaption] = useState('');
+  const [gameFormError, setGameFormError] = useState<string | null>(null);
+  const [isPublishingGame, setIsPublishingGame] = useState(false);
+  const [busyGameId, setBusyGameId] = useState<string | null>(null);
 
   const rankedPlayers = useMemo(() => {
     return [...players].sort((a, b) => b.rankingPoints - a.rankingPoints);
@@ -115,42 +132,133 @@ export function PlayersAndGamesView({
     setPlayCourt(player.homeCourt);
     setPlayMessage(`Hey ${player.name.split(' ')[0]}, up for a rally in ${player.municipality}?`);
     setKudosFeedback(null);
+    setKudosError(null);
     setPlayRequestSent(false);
+    setPlayRequestError(null);
   };
 
-  const handleAwardKudos = (badge: KudosBadge) => {
+  const handleFriendClick = async (player: PlayerProfile) => {
+    setActionNotice(null);
+    if (!currentUser) {
+      onRequireLogin(`Log in to add ${player.name} as a friend on Love Court.`);
+      return;
+    }
+    setBusyPlayerId(player.id);
+    const res = await onToggleFriend(player.id);
+    setBusyPlayerId(null);
+    if (!res.ok) {
+      setActionNotice({type: 'error', message: res.error || 'Could not add friend.'});
+    } else {
+      setActionNotice({type: 'success', message: `${player.name} added to your Cebu friends.`});
+    }
+  };
+
+  const handleAwardKudos = async (badge: KudosBadge) => {
     if (!liveSelectedPlayer) return;
-    onGiveKudos(liveSelectedPlayer.id, badge);
+    setKudosError(null);
+    setKudosFeedback(null);
+    if (!currentUser) {
+      onRequireLogin(`Log in to send kudos badges to ${liveSelectedPlayer.name}.`);
+      return;
+    }
+    const res = await onGiveKudos(liveSelectedPlayer.id, badge);
+    if (!res.ok) {
+      setKudosError(res.error || 'Could not send kudos.');
+      return;
+    }
     setKudosFeedback(`Sent "${badge}" kudos to ${liveSelectedPlayer.name} (+15 pts)`);
   };
 
-  const handleSubmitPlayRequest = (e: FormEvent) => {
+  const handleSubmitPlayRequest = async (e: FormEvent) => {
     e.preventDefault();
     if (!liveSelectedPlayer) return;
-    onSendPlayRequest({
+    setPlayRequestError(null);
+    if (!currentUser) {
+      onRequireLogin(`Log in to send a play request to ${liveSelectedPlayer.name}.`);
+      return;
+    }
+    if (!playCourt.trim() || !playDate.trim() || !playMessage.trim()) {
+      setPlayRequestError('Please fill in the court name, date, and invite message.');
+      return;
+    }
+    setIsSendingPlayRequest(true);
+    const res = await onSendPlayRequest({
       playerId: liveSelectedPlayer.id,
       playerName: liveSelectedPlayer.name,
       playerMunicipality: liveSelectedPlayer.municipality,
-      courtName: playCourt || liveSelectedPlayer.homeCourt,
+      courtName: playCourt.trim() || liveSelectedPlayer.homeCourt,
       date: playDate,
       timeSlot: playTime,
-      message: playMessage,
+      message: playMessage.trim(),
     });
+    setIsSendingPlayRequest(false);
+    if (!res.ok) {
+      setPlayRequestError(res.error || 'Could not send play request.');
+      return;
+    }
     setPlayRequestSent(true);
   };
 
-  const handlePublishGame = (e: FormEvent) => {
+  const handlePublishGame = async (e: FormEvent) => {
     e.preventDefault();
-    if (!gameCaption.trim() || !gameScoreOrTime.trim()) return;
-    onShareGame({
-      courtName: gameCourt,
-      municipality: gameMunicipality,
+    setGameFormError(null);
+    if (!currentUser) {
+      onRequireLogin('Log in to post a match score or open rally invite to the Cebu feed.');
+      return;
+    }
+    if (
+      !gameCourt.trim() ||
+      !gameMunicipality.trim() ||
+      !gameCaption.trim() ||
+      !gameScoreOrTime.trim()
+    ) {
+      setGameFormError('Please fill in court name, municipality, score/time, and match notes.');
+      return;
+    }
+    setIsPublishingGame(true);
+    const res = await onShareGame({
+      courtName: gameCourt.trim(),
+      municipality: gameMunicipality.trim(),
       gameType,
-      scoreOrTime: gameScoreOrTime,
-      caption: gameCaption,
+      scoreOrTime: gameScoreOrTime.trim(),
+      caption: gameCaption.trim(),
     });
+    setIsPublishingGame(false);
+    if (!res.ok) {
+      setGameFormError(res.error || 'Could not publish game update.');
+      return;
+    }
     setGameScoreOrTime('');
     setGameCaption('');
+    setActionNotice({type: 'success', message: 'Published to the Cebu shared games feed.'});
+  };
+
+  const handleGameKudos = async (gameId: string) => {
+    setActionNotice(null);
+    if (!currentUser) {
+      onRequireLogin('Log in to give kudos on shared Cebu rallies.');
+      return;
+    }
+    setBusyGameId(gameId);
+    const res = await onToggleKudosSharedGame(gameId);
+    setBusyGameId(null);
+    if (!res.ok) {
+      setActionNotice({type: 'error', message: res.error || 'Could not update kudos.'});
+    }
+  };
+
+  const handleGameJoin = async (gameId: string) => {
+    setActionNotice(null);
+    if (!currentUser) {
+      onRequireLogin('Log in to join open Cebu rallies.');
+      return;
+    }
+    setBusyGameId(gameId);
+    const res = await onToggleJoinSharedGame(gameId);
+    setBusyGameId(null);
+    if (!res.ok) {
+      setActionNotice({type: 'error', message: res.error || 'Could not update rally status.'});
+    }
   };
 
   return (
@@ -202,6 +310,18 @@ export function PlayersAndGamesView({
           </button>
         </div>
       </div>
+
+      {actionNotice && (
+        <div
+          className={`rounded-xl px-4 py-3 text-xs font-semibold border ${
+            actionNotice.type === 'error'
+              ? 'bg-red-50 border-red-200 text-red-700'
+              : 'bg-[#1B5E3F]/10 border-[#1B5E3F]/30 text-[#14261C]'
+          }`}
+        >
+          {actionNotice.message}
+        </div>
+      )}
 
       {/* Filters for Players & Rankings */}
       {activeTab !== 'games' && (
@@ -303,14 +423,17 @@ export function PlayersAndGamesView({
                 <div className="flex items-center gap-2 pt-2 border-t border-[#E2DDD0]">
                   <button
                     type="button"
-                    onClick={() => onToggleFriend(player.id)}
-                    className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    disabled={busyPlayerId === player.id}
+                    onClick={() => void handleFriendClick(player)}
+                    className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 ${
                       isFriend
                         ? 'bg-[#1B5E3F]/10 text-[#1B5E3F]'
                         : 'border border-[#E2DDD0] bg-[#FAF7F0] text-[#14261C] hover:bg-[#F3EFE4]'
                     }`}
                   >
-                    {isFriend ? (
+                    {busyPlayerId === player.id ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : isFriend ? (
                       <>
                         <UserCheck className="w-3.5 h-3.5" />
                         Friends
@@ -424,6 +547,12 @@ export function PlayersAndGamesView({
               </p>
             </div>
 
+            {gameFormError && (
+              <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs font-semibold text-red-700">
+                {gameFormError}
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
@@ -502,9 +631,11 @@ export function PlayersAndGamesView({
 
             <button
               type="submit"
-              className="w-full py-2.5 px-4 rounded-lg bg-[#1B5E3F] hover:bg-[#144830] text-[#FAF7F0] text-sm font-semibold transition-colors cursor-pointer"
+              disabled={isPublishingGame}
+              className="w-full py-2.5 px-4 rounded-lg bg-[#1B5E3F] hover:bg-[#144830] text-[#FAF7F0] text-sm font-semibold transition-colors cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-60"
             >
-              Publish to Cebu Feed
+              {isPublishingGame && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>{isPublishingGame ? 'Publishing...' : 'Publish to Cebu Feed'}</span>
             </button>
           </form>
 
@@ -541,8 +672,9 @@ export function PlayersAndGamesView({
                 <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[#E2DDD0]">
                   <button
                     type="button"
-                    onClick={() => onToggleKudosSharedGame(game.id)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                    disabled={busyGameId === game.id}
+                    onClick={() => void handleGameKudos(game.id)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums disabled:opacity-60 ${
                       game.kudosGivenByMe
                         ? 'bg-[#1D5B8C] text-[#FAF7F0]'
                         : 'bg-[#FAF7F0] border border-[#E2DDD0] text-[#14261C] hover:bg-[#F3EFE4]'
@@ -555,8 +687,9 @@ export function PlayersAndGamesView({
                   {game.gameType === 'Open Rally Invite' && (
                     <button
                       type="button"
-                      onClick={() => onToggleJoinSharedGame(game.id)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      disabled={busyGameId === game.id}
+                      onClick={() => void handleGameJoin(game.id)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 ${
                         game.joinedByMe
                           ? 'bg-[#1B5E3F]/10 text-[#1B5E3F]'
                           : 'bg-[#1B5E3F] text-[#FAF7F0] hover:bg-[#144830]'
@@ -654,7 +787,7 @@ export function PlayersAndGamesView({
                   </h4>
                   <button
                     type="button"
-                    onClick={() => onToggleFriend(liveSelectedPlayer.id)}
+                    onClick={() => void handleFriendClick(liveSelectedPlayer)}
                     className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1B5E3F] cursor-pointer"
                   >
                     {friendIds.includes(liveSelectedPlayer.id) ? (
@@ -676,13 +809,15 @@ export function PlayersAndGamesView({
                     <button
                       key={badge}
                       type="button"
-                      onClick={() => handleAwardKudos(badge)}
+                      onClick={() => void handleAwardKudos(badge)}
                       className="py-2 px-3 rounded-lg bg-[#FAF7F0] hover:bg-[#1D5B8C] hover:text-[#FAF7F0] border border-[#E2DDD0] text-xs font-semibold text-[#14261C] transition-colors cursor-pointer text-left"
                     >
                       + {badge}
                     </button>
                   ))}
                 </div>
+
+                {kudosError && <p className="text-xs font-semibold text-red-700">{kudosError}</p>}
 
                 {kudosFeedback && (
                   <p className="text-xs font-semibold text-[#1B5E3F] flex items-center gap-1.5">
@@ -711,6 +846,9 @@ export function PlayersAndGamesView({
                   <h4 className="text-sm font-bold text-[#14261C]">
                     Request to Play with {liveSelectedPlayer.name.split(' ')[0]}
                   </h4>
+                  {playRequestError && (
+                    <p className="text-xs font-semibold text-red-700">{playRequestError}</p>
+                  )}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <input
                       type="text"
@@ -748,10 +886,15 @@ export function PlayersAndGamesView({
                   />
                   <button
                     type="submit"
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1B5E3F] hover:bg-[#144830] text-[#FAF7F0] text-xs font-semibold cursor-pointer"
+                    disabled={isSendingPlayRequest}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1B5E3F] hover:bg-[#144830] text-[#FAF7F0] text-xs font-semibold cursor-pointer disabled:opacity-60"
                   >
-                    <Send className="w-3.5 h-3.5" />
-                    Send Play Request
+                    {isSendingPlayRequest ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isSendingPlayRequest ? 'Sending...' : 'Send Play Request'}</span>
                   </button>
                 </form>
               )}
