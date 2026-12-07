@@ -9,7 +9,8 @@ export type AppSection =
   | 'profile'
   | 'settings'
   | 'register-court'
-  | 'auth';
+  | 'auth'
+  | 'not-found';
 
 export type UserRole = 'player' | 'coach' | 'court_owner';
 
